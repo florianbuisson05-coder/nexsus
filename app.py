@@ -141,12 +141,22 @@ def init_db():
     """)
 
     con.execute("""
+        CREATE TABLE IF NOT EXISTS announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#2866b2',
+            expires_at REAL NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    con.execute("""
         INSERT OR IGNORE INTO settings(name,value)
         VALUES ('maintenance','0')
     """)
 
-    admin_name = os.environ.get("flo", "").strip()
-    admin_password = os.environ.get("floflo05", "")
+    admin_name = os.environ.get("NEXUS_ADMIN_USERNAME", "flo").strip()
+    admin_password = os.environ.get("NEXUS_ADMIN_PASSWORD", "")
 
     if admin_name and admin_password:
         existing = con.execute(
@@ -448,6 +458,16 @@ body{background:radial-gradient(ellipse at 75% 4%,#17123b 0%,#090b22 48%,#030617
 @media(max-width:850px){.panel-hero{grid-template-columns:1fr}.panel-gauge-wrap{min-height:210px}}
 @media(max-width:480px){.panel-metrics{grid-template-columns:1fr 1fr}.panel-frame{padding:14px}.page-lift{right:9px;bottom:10px}}
 
+/* Annonces globales et pied de page */
+.global-announcement{margin:12px 24px 0;padding:13px 17px;border-radius:9px;border:1px solid #ffffff44;color:#fff;font-weight:bold;box-shadow:0 5px 22px #0005;overflow-wrap:anywhere}
+.nexus-footer{margin-top:auto;background:linear-gradient(135deg,#080f20,#15102c);border-top:1px solid #5542a0;padding:30px clamp(18px,4vw,48px) 18px;color:#b9c6df}
+.footer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:24px;max-width:1250px;margin:auto}
+.footer-col h3{font-size:14px;color:#8fdcff;margin:0 0 12px;letter-spacing:1px}
+.footer-col a{display:block;color:#aab8d2;text-decoration:none;font-size:13px;margin:9px 0}
+.footer-col a:hover{color:#fff;text-decoration:underline}
+.footer-bottom{max-width:1250px;margin:24px auto 0;padding-top:15px;border-top:1px solid #34416b;text-align:center;color:#7185a7;font-size:12px}
+@media(max-width:600px){.global-announcement{margin:10px 12px 0}.nexus-footer{padding:24px 18px 16px}}
+
 """
 
 PAGE = """
@@ -485,8 +505,17 @@ PAGE = """
  </aside>
  <section class="workspace">
   <header><div><div class="small">NEXUS NETWORK // SECURE SESSION</div><div class="header-title">CYBER CONTROL SYSTEM</div></div><div class="header-version">VERSION 3.0</div></header>
+  {% for announcement in announcements %}<div class="global-announcement" style="background:{{ announcement.color }}">{{ announcement.message }}</div>{% endfor %}
   <main>{{ content|safe }}</main>
-  <footer>NEXUS 3.0 · CYBER CONTROL SYSTEM</footer>
+  <footer class="nexus-footer">
+   <div class="footer-grid">
+    <div class="footer-col"><h3>✦ NEXUS</h3><div class="small">L'univers numérique NEXUS 3.0</div><p class="small">CYBER CONTROL SYSTEM</p></div>
+    <div class="footer-col"><h3>À PROPOS</h3><a href="/">Accueil</a><a href="/panel">Découvrir NEXUS</a><a href="/settings">Paramètres</a></div>
+    <div class="footer-col"><h3>FONCTIONNALITÉS</h3><a href="/code">NEXUS CODE</a><a href="/tools">Outils</a><a href="/network">NEXUS NETWORK</a><a href="/soundboard">Soundboard</a></div>
+    <div class="footer-col"><h3>AIDE & COMPTE</h3><a href="/admin">Administration</a><a href="/logout">Déconnexion</a><a href="/maintenance">État du service</a></div>
+   </div>
+   <div class="footer-bottom">© 2026 NEXUS 3.0 · CYBER CONTROL SYSTEM</div>
+  </footer>
  </section>
 </div>
 <div class="page-lift" aria-label="Navigation dans la page"><button type="button" title="Remonter en haut" onclick="window.scrollTo({top:0,behavior:'smooth'})">⌃</button><button type="button" title="Descendre en bas" onclick="window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'})">⌄</button></div>
@@ -543,9 +572,16 @@ border:1px solid #087c91;padding:28px;border-radius:14px}
 
 def page(template, **kwargs):
     body = render_template_string(template, **kwargs)
+    con = connect()
+    announcements = con.execute(
+        "SELECT id,message,color,expires_at FROM announcements WHERE expires_at>? ORDER BY id DESC",
+        (time.time(),)
+    ).fetchall()
+    con.close()
     return render_template_string(
         PAGE,
         content=body,
+        announcements=announcements,
         user=session.get("user", ""),
         role=(
             "ADMINISTRATEUR"
@@ -1555,6 +1591,32 @@ def admin():
             else:
                 notice = "Suppression impossible pour ce compte."
 
+        elif action == "add_announcement":
+            message = request.form.get("message", "").strip()
+            color = request.form.get("color", "#2866b2").strip()
+            duration = request.form.get("duration", type=int)
+            allowed_colors = {"#2866b2", "#16734a", "#a32945", "#7040a8", "#b36b16", "#202b42"}
+            if not message or len(message) > 240:
+                notice = "Le message doit contenir entre 1 et 240 caractères."
+            elif not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+                notice = "Couleur invalide."
+            elif duration not in (1, 6, 24, 72, 168, 0):
+                notice = "Durée invalide."
+            else:
+                expires_at = time.time() + (duration * 3600 if duration else 3650 * 24 * 3600)
+                con.execute(
+                    "INSERT INTO announcements(message,color,expires_at) VALUES (?,?,?)",
+                    (message, color, expires_at)
+                )
+                con.commit()
+                notice = "Annonce publiée sur toutes les pages."
+
+        elif action == "delete_announcement":
+            announcement_id = request.form.get("announcement_id", type=int)
+            con.execute("DELETE FROM announcements WHERE id=?", (announcement_id,))
+            con.commit()
+            notice = "Annonce supprimée."
+
     users = con.execute(
         "SELECT id,username,role FROM users ORDER BY id"
     ).fetchall()
@@ -1562,6 +1624,10 @@ def admin():
     maintenance = con.execute(
         "SELECT value FROM settings WHERE name='maintenance'"
     ).fetchone()["value"]
+    announcements = con.execute(
+        "SELECT id,message,color,expires_at FROM announcements WHERE expires_at>? ORDER BY id DESC",
+        (time.time(),)
+    ).fetchall()
 
     con.close()
 
@@ -1582,6 +1648,36 @@ def admin():
           {{ "Remettre NEXUS en ligne" if maintenance == "1" else "Activer la maintenance" }}
         </button>
       </form>
+    </div>
+
+    <div class="card">
+      <h2>📢 NEXUS ANNOUNCEMENTS</h2>
+      <p>Publie un bandeau visible sur toutes les pages du site.</p>
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="add_announcement">
+        <label>Message (emojis acceptés)</label>
+        <input name="message" maxlength="240" placeholder="🚀 Bienvenue sur NEXUS 3.0 !" required>
+        <div class="grid">
+          <div><label>Couleur du bandeau</label><input type="color" name="color" value="#2866b2" style="height:48px;padding:4px"></div>
+          <div><label>Durée d'affichage</label><select name="duration"><option value="1">1 heure</option><option value="6">6 heures</option><option value="24" selected>24 heures</option><option value="72">3 jours</option><option value="168">7 jours</option><option value="0">Très longue durée</option></select></div>
+        </div>
+        <button type="submit">📣 Publier sur tout le site</button>
+      </form>
+      <h3>Annonces actives</h3>
+      {% if announcements %}
+        {% for a in announcements %}
+        <div class="card" style="border-left:5px solid {{ a.color }}">
+          <div style="background:{{ a.color }};padding:10px;border-radius:6px;color:white">{{ a.message }}</div>
+          <form method="post" style="margin-top:8px">
+            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="delete_announcement">
+            <input type="hidden" name="announcement_id" value="{{ a.id }}">
+            <button type="submit">Supprimer cette annonce</button>
+          </form>
+        </div>
+        {% endfor %}
+      {% else %}<p class="small">Aucune annonce active pour le moment.</p>{% endif %}
     </div>
 
     <div class="card">
@@ -1609,6 +1705,7 @@ def admin():
     """,
     users=users,
     maintenance=maintenance,
+    announcements=announcements,
     notice=notice)
 
 
