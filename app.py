@@ -16,9 +16,10 @@ from urllib.parse import urlparse
 
 from flask import (
     Flask, request, redirect, session, render_template_string,
-    jsonify, abort, url_for
+    jsonify, abort, url_for, send_from_directory
 )
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
 
 try:
     import psutil
@@ -51,6 +52,9 @@ if not secret:
 app.secret_key = secret
 
 PUBLIC_MODE = os.environ.get("NEXUS_PUBLIC") == "1"
+SOUND_DIR = BASE_DIR / "uploads" / "sounds"
+SOUND_DIR.mkdir(parents=True, exist_ok=True)
+app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 
 # ============================================================
@@ -85,6 +89,13 @@ def init_db():
         )
 
     con.execute("""
+        CREATE TABLE IF NOT EXISTS deleted_accounts (
+            username TEXT PRIMARY KEY,
+            deleted_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    con.execute("""
         CREATE TABLE IF NOT EXISTS settings (
             name TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -112,6 +123,16 @@ def init_db():
     """)
 
     con.execute("""
+        CREATE TABLE IF NOT EXISTS sounds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#2866b2',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    con.execute("""
         CREATE TABLE IF NOT EXISTS connections (
             session_id TEXT PRIMARY KEY,
             username TEXT NOT NULL,
@@ -124,8 +145,8 @@ def init_db():
         VALUES ('maintenance','0')
     """)
 
-    admin_name = os.environ.get("NEXUS_ADMIN_USER", "").strip()
-    admin_password = os.environ.get("NEXUS_ADMIN_PASSWORD", "")
+    admin_name = os.environ.get("flo", "").strip()
+    admin_password = os.environ.get("floflo05", "")
 
     if admin_name and admin_password:
         existing = con.execute(
@@ -254,30 +275,40 @@ def valid_url(value):
 
 STYLE = """
 *{box-sizing:border-box}
+html{min-height:100%}
 body{
  margin:0;background:#050914;color:#eafaff;
  font-family:Arial,sans-serif;
 }
-header{
- background:#091526;border-bottom:1px solid #087c91;
- padding:18px 25px;display:flex;justify-content:space-between;
- align-items:center;gap:12px;flex-wrap:wrap
+.app-shell{display:flex;min-height:100vh}
+.sidebar{
+ width:245px;flex:0 0 245px;min-height:100vh;padding:22px 15px;
+ background:linear-gradient(180deg,#081526 0%,#050b15 100%);
+ border-right:1px solid #087c91;box-shadow:8px 0 30px #00dfff0b;
+ display:flex;flex-direction:column;position:sticky;top:0;height:100vh
 }
-.logo{
- font-size:25px;font-weight:bold;letter-spacing:5px;
- color:#00eaff;text-shadow:0 0 15px #00dfff66
-}
-nav{
- display:flex;gap:7px;flex-wrap:wrap;
- padding:15px;background:#08111e
-}
+.logo{font-size:27px;font-weight:bold;letter-spacing:5px;text-align:center;color:#00eaff;text-shadow:0 0 15px #00dfff66}
+.sidebar-tag{text-align:center;letter-spacing:2px;font-size:9px;margin:8px 0 25px}
+.sidebar-user{font-size:12px;color:#8baabd;padding:12px;border:1px solid #16445a;border-radius:8px;background:#07101d;margin-bottom:18px;overflow-wrap:anywhere}
+.sidebar-user b{color:#eafaff}.sidebar-user span{color:#00eaff;font-size:10px;letter-spacing:1px}
+.side-nav{display:flex;flex-direction:column;gap:5px}
+.side-nav a{display:block;padding:12px 11px;border:1px solid transparent;border-radius:7px;color:#9eb8ca;text-decoration:none;font-size:13px;transition:.2s}
+.side-nav a:hover,.side-nav a:focus{color:#00eaff;background:#102b3b;border-color:#087c91;box-shadow:0 0 16px #00bcd422;outline:none}
+.sidebar-status{margin-top:auto;padding:16px 5px 4px;color:#57ffc2;font-size:10px;letter-spacing:2px}
+.pulse-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#57ffc2;box-shadow:0 0 10px #57ffc2;margin-right:7px;animation:pulse 1.8s infinite}
+@keyframes pulse{50%{opacity:.35;box-shadow:0 0 2px #57ffc2}}
+.workspace{min-width:0;flex:1;display:flex;flex-direction:column}
+header{background:#091526;border-bottom:1px solid #087c91;padding:18px 25px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.header-title{font-size:17px;font-weight:bold;letter-spacing:3px;color:#00eaff;margin-top:4px}
+.header-version{font-size:11px;color:#8baabd;letter-spacing:2px}
+nav{display:flex;gap:7px;flex-wrap:wrap;padding:15px;background:#08111e}
 button,a.btn{
  background:#073346;color:#00eaff;border:1px solid #087c91;
  padding:10px 14px;border-radius:7px;text-decoration:none;
  cursor:pointer;display:inline-block;margin:3px
 }
 button:hover,a.btn:hover{background:#10516a}
-main{max-width:1200px;margin:auto;padding:22px}
+main{width:100%;max-width:1500px;margin:0 auto;padding:24px;flex:1}
 .card{
  background:#0b1728;border:1px solid #16445a;
  border-radius:12px;padding:19px;margin:12px 0;
@@ -325,12 +356,98 @@ canvas{width:100%;height:180px;display:block}
  animation:scan 4s linear infinite
 }
 @keyframes scan{to{transform:rotate(360deg)}}
-footer{text-align:center;padding:25px;color:#56788c;font-size:12px}
-@media(max-width:650px){
- main{padding:12px}
- header{padding:14px}
- nav{padding:8px}
+footer{text-align:center;padding:22px;color:#56788c;font-size:12px}
+:root{--nx-blue:#36a7ff;--nx-violet:#a66bff;--nx-glow:#4b7dff}
+body{background:radial-gradient(ellipse at 75% 5%,#1b1640 0%,#080d20 42%,#050914 100%)}
+.sidebar{border-right-color:#5540a5;box-shadow:8px 0 34px #673bff18}
+.logo,.header-title,h1{color:#68baff;text-shadow:0 0 14px #4c9dff55}
+h2{color:#b18aff}
+header{border-bottom-color:#5942a5;background:linear-gradient(100deg,#0a1830,#17102e)}
+.card{border-color:#344b83;box-shadow:0 0 22px #603cff12,inset 0 0 18px #3a6fff08}
+button,a.btn{background:linear-gradient(110deg,#123b68,#35205f);border-color:#5574d7;color:#e3eaff}
+button:hover,a.btn:hover{background:linear-gradient(110deg,#1d5b91,#56328b);box-shadow:0 0 16px #806bff55}
+input,textarea,select{border-color:#5364b0}
+.side-nav a:hover,.side-nav a:focus{color:#d6c6ff;background:#211b42;border-color:#7656c7;box-shadow:0 0 16px #7656c733}
+.pulse-dot{background:#9e7bff;box-shadow:0 0 10px #9e7bff}
+.panel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:13px}
+.panel-tile{position:relative;overflow:hidden;min-height:145px;background:linear-gradient(145deg,#102644,#21153d);border:1px solid #5364b0;border-radius:13px;padding:18px;box-shadow:0 0 20px #4b7dff12}
+.panel-tile:after{content:"";position:absolute;inset:auto -25% -70% 20%;height:130px;background:#8a5cff22;filter:blur(30px);pointer-events:none}
+.panel-tile strong{display:block;font-size:25px;color:#c5b2ff;margin:8px 0}
+.panel-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.panel-actions button{margin:0}
+.monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.monitor-value{font-size:34px;font-weight:bold;color:#9ccaff;text-shadow:0 0 15px #4b9fff55}
+.meter{height:10px;background:#111a35;border:1px solid #3b4e89;border-radius:20px;overflow:hidden;margin:10px 0}
+.meter span{display:block;height:100%;width:0;background:linear-gradient(90deg,#35aaff,#a66bff);transition:width .35s}
+.monitor-actions{display:flex;flex-wrap:wrap;gap:8px}
+.monitor-actions button{margin:0}
+.snippet-card{max-width:900px;margin:12px 0;padding:14px}
+.snippet-code{max-height:230px;min-height:45px;overflow:auto;white-space:pre;overflow-wrap:normal;font-size:12px;line-height:1.45;margin:8px 0}
+body:not(.admin-mode) .snippet-code{user-select:none;-webkit-user-select:none}
+body.admin-mode .snippet-code{user-select:text;-webkit-user-select:text}
+.notice{padding:12px 14px;border:1px solid #a66bff;border-radius:8px;background:#24183d;color:#e7dcff;margin:12px 0}
+.tool-panel textarea{min-height:170px}
+.timer-display{font-size:32px;font-weight:bold;letter-spacing:2px;color:#bda8ff;font-variant-numeric:tabular-nums}
+@keyframes panelPulse{50%{box-shadow:0 0 28px #8d5cff40}}
+.panel-live{animation:panelPulse 3s ease-in-out infinite}
+@media(max-width:850px){
+ .app-shell{display:block}
+ .sidebar{position:relative;width:100%;height:auto;min-height:0;max-height:none;overflow:visible;border-right:0;border-bottom:1px solid #087c91}
+ .side-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .sidebar-status{margin-top:14px}
+ main{padding:16px}
 }
+@media(max-width:480px){
+ .side-nav{grid-template-columns:1fr 1fr}
+ .side-nav a{font-size:12px;padding:10px 7px}
+ header{padding:14px}
+ main{padding:10px}
+}
+
+/* NEXUS 3.0 // HOLOGRAPHIC INTERFACE */
+html{scroll-behavior:smooth;scrollbar-color:#7656d9 #080b20;scrollbar-width:thin}
+body{background:radial-gradient(ellipse at 75% 4%,#17123b 0%,#090b22 48%,#030617 100%);overflow-x:hidden}
+.sidebar{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#6550b8 #080d20}
+.side-nav{flex-shrink:0}
+.sidebar-status{flex-shrink:0}
+.side-nav a{position:relative;overflow:hidden}
+.side-nav a:before{content:"";position:absolute;left:0;top:15%;height:70%;width:2px;background:#28dfff;box-shadow:0 0 10px #28dfff;transform:scaleY(0);transition:transform .2s}
+.side-nav a:hover:before,.side-nav a:focus:before{transform:scaleY(1)}
+.panel-hero{position:relative;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(260px,.9fr);gap:18px;align-items:stretch;margin:15px 0 20px}
+.panel-frame{position:relative;overflow:hidden;border:1px solid #5145a7;border-radius:16px;background:linear-gradient(135deg,#101638eF,#17113beF);box-shadow:inset 0 0 35px #4933a322,0 0 28px #315dff17;padding:20px}
+.panel-frame:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,transparent 35%,#38dfff0b 50%,transparent 65%);transform:translateX(-100%);animation:panelSweep 7s linear infinite}
+@keyframes panelSweep{to{transform:translateX(100%)}}
+.panel-kicker{font-size:10px;letter-spacing:3px;color:#36dfff;text-transform:uppercase}
+.panel-loading{font-size:clamp(34px,5vw,58px);font-weight:300;color:#38cfff;text-shadow:0 0 18px #25bfff88;margin:14px 0 2px}
+.panel-progress{height:9px;border:1px solid #5946b7;border-radius:20px;background:#090e2b;overflow:hidden;margin:12px 0 8px}
+.panel-progress span{display:block;width:90%;height:100%;background:linear-gradient(90deg,#20c9ff,#8d5cff);box-shadow:0 0 16px #36cfff;animation:progressPulse 2.4s ease-in-out infinite alternate}
+@keyframes progressPulse{to{width:98%;filter:brightness(1.5)}}
+.panel-gauge-wrap{display:grid;place-items:center;min-height:245px}
+.panel-gauge{width:min(245px,70vw);aspect-ratio:1;border-radius:50%;display:grid;place-items:center;position:relative;background:repeating-conic-gradient(from 0deg,#37dfff 0deg 1.4deg,transparent 1.4deg 8deg);mask:radial-gradient(circle,transparent 58%,#000 59%);animation:gaugeSpin 28s linear infinite}
+.panel-gauge:before{content:"";position:absolute;inset:12%;border:2px dashed #6d68d8;border-radius:50%;box-shadow:0 0 20px #28cfff44}
+.panel-gauge-core{position:absolute;width:105px;height:105px;border-radius:50%;background:radial-gradient(circle,#36eaff 0%,#1475b7 35%,#11133b 72%);box-shadow:0 0 25px #21cfff,0 0 60px #7c4dff55;animation:corePulse 2.5s ease-in-out infinite}
+@keyframes gaugeSpin{to{transform:rotate(360deg)}}
+@keyframes corePulse{50%{transform:scale(.88);filter:brightness(1.35)}}
+.panel-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.panel-metric{border:1px solid #3c4594;border-radius:12px;background:#101536;padding:12px;min-width:0}
+.panel-metric strong{display:block;font-size:23px;color:#40dfff;margin:7px 0}
+.panel-bars{display:flex;align-items:end;gap:8px;height:110px;padding:8px 4px 0}
+.panel-bars i{display:block;flex:1;min-width:8px;border:1px solid #2fcfff;background:linear-gradient(180deg,#2bdcff,#5545bf);box-shadow:0 0 12px #2dcfff44;border-radius:4px 4px 0 0;animation:barDance 2s ease-in-out infinite alternate}
+.panel-bars i:nth-child(2n){animation-delay:.4s}.panel-bars i:nth-child(3n){animation-delay:.8s}
+@keyframes barDance{to{height:var(--bar-low)!important;filter:hue-rotate(35deg)}}
+.panel-map{min-height:180px;display:grid;place-items:center;position:relative;overflow:hidden}
+.panel-map svg{width:min(100%,360px);height:auto;filter:drop-shadow(0 0 10px #24cfff66)}
+.panel-map .orbit{position:absolute;width:150px;height:150px;border:1px solid #27dfff66;border-radius:50%;animation:orbit 8s linear infinite}
+@keyframes orbit{to{transform:rotate(360deg) scaleX(.55)}}
+.panel-console{font-family:Consolas,monospace;font-size:12px;color:#82dfff;line-height:1.8;min-height:76px}
+.panel-actions{position:relative;z-index:2}
+.panel-actions a,.panel-actions button{margin:0}
+.page-lift{position:fixed;right:17px;bottom:18px;z-index:9999;display:flex;flex-direction:column;gap:7px}
+.page-lift button{width:39px;height:39px;padding:0;margin:0;border-radius:10px;background:#17133dE8;border:1px solid #7662e8;color:#54eaff;font-size:19px;box-shadow:0 0 17px #5949c955;backdrop-filter:blur(8px)}
+.page-lift button:hover{transform:translateY(-2px);box-shadow:0 0 22px #36dfff99}
+@media(max-width:850px){.panel-hero{grid-template-columns:1fr}.panel-gauge-wrap{min-height:210px}}
+@media(max-width:480px){.panel-metrics{grid-template-columns:1fr 1fr}.panel-frame{padding:14px}.page-lift{right:9px;bottom:10px}}
+
 """
 
 PAGE = """
@@ -343,29 +460,36 @@ PAGE = """
 <title>NEXUS 3.0</title>
 <style>""" + STYLE + """</style>
 </head>
-<body>
-<header>
- <div>
+<body class="{{ 'admin-mode' if admin else '' }}">
+<div class="app-shell">
+ <aside class="sidebar">
   <div class="logo">✦ NEXUS</div>
-  <div class="small">CONTROL CENTER // VERSION 3.0</div>
- </div>
- <div>Connecté : <b>{{ user }}</b> · {{ role }}</div>
-</header>
-<nav>
- <a class="btn" href="/">Dashboard</a>
- <a class="btn" href="/terminal">Terminal</a>
- <a class="btn" href="/monitor">Moniteur</a>
- <a class="btn" href="/radar">Radar</a>
- <a class="btn" href="/network">Réseau</a>
- <a class="btn" href="/tools">Outils</a>
- <a class="btn" href="/bookmarks">Bookmarks</a>
- <a class="btn" href="/code">NEXUS CODE</a>
- {% if admin %}<a class="btn" href="/admin">Administration</a>{% endif %}
- <a class="btn" href="/settings">Paramètres</a>
- <a class="btn" href="/logout">Déconnexion</a>
-</nav>
-<main>{{ content|safe }}</main>
-<footer>NEXUS 3.0 · CYBER CONTROL SYSTEM</footer>
+  <div class="small sidebar-tag">CONTROL CENTER // 3.0</div>
+  <div class="sidebar-user">Connecté : <b>{{ user }}</b><br><span>{{ role }}</span></div>
+  <nav class="side-nav">
+   <a href="/">⌂ &nbsp; Dashboard</a>
+   <a href="/panel">✧ &nbsp; Panel futuriste</a>
+   {% if admin %}<a href="/terminal">⌘ &nbsp; Terminal</a>{% endif %}
+   <a href="/monitor">▤ &nbsp; Moniteur CPU</a>
+   <a href="/radar">◎ &nbsp; Radar</a>
+   <a href="/network">⌁ &nbsp; Réseau</a>
+   <a href="/tools">⚙ &nbsp; Outils</a>
+   <a href="/bookmarks">★ &nbsp; Bookmarks</a>
+   <a href="/code">⌨ &nbsp; NEXUS CODE</a>
+   <a href="/soundboard">♫ &nbsp; Soundboard</a>
+   {% if admin %}<a href="/admin">⬡ &nbsp; Administration</a>{% endif %}
+   <a href="/settings">☷ &nbsp; Paramètres</a>
+   <a href="/logout">↪ &nbsp; Déconnexion</a>
+  </nav>
+  <div class="sidebar-status"><span class="pulse-dot"></span> SYSTEM ONLINE</div>
+ </aside>
+ <section class="workspace">
+  <header><div><div class="small">NEXUS NETWORK // SECURE SESSION</div><div class="header-title">CYBER CONTROL SYSTEM</div></div><div class="header-version">VERSION 3.0</div></header>
+  <main>{{ content|safe }}</main>
+  <footer>NEXUS 3.0 · CYBER CONTROL SYSTEM</footer>
+ </section>
+</div>
+<div class="page-lift" aria-label="Navigation dans la page"><button type="button" title="Remonter en haut" onclick="window.scrollTo({top:0,behavior:'smooth'})">⌃</button><button type="button" title="Descendre en bas" onclick="window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'})">⌄</button></div>
 <script>
 async function nexusPost(url, data) {
  const token=document.querySelector('meta[name="csrf-token"]').content;
@@ -403,7 +527,7 @@ border:1px solid #087c91;padding:28px;border-radius:14px}
 <div class="box">
  <div class="logo">✦ NEXUS</div>
  <h2>{{ title }}</h2>
- {% if error %}<p class="danger">{{ error }}</p>{% endif %}
+ {% if error %}<div class="notice">{{ error }}</div>{% endif %}
  <form method="post">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input name="username" placeholder="Identifiant" required minlength="3">
@@ -455,6 +579,7 @@ def register():
                     "INSERT INTO users(username,password,role) VALUES (?,?,?)",
                     (username, generate_password_hash(password), "user")
                 )
+                con.execute("DELETE FROM deleted_accounts WHERE username=?", (username,))
                 con.commit()
                 session.clear()
                 session["user"] = username
@@ -488,6 +613,10 @@ def login():
             "SELECT username,password,role FROM users WHERE username=?",
             (username,)
         ).fetchone()
+        deleted = con.execute(
+            "SELECT username FROM deleted_accounts WHERE username=?",
+            (username,)
+        ).fetchone()
         con.close()
 
         if user and check_password_hash(user["password"], password):
@@ -498,7 +627,10 @@ def login():
             csrf_token()
             return redirect("/")
 
-        error = "Identifiants incorrects."
+        if deleted:
+            error = "Ce compte a été supprimé par l'administrateur. Tu peux contacter l'administrateur si tu penses qu'il s'agit d'une erreur."
+        else:
+            error = "Identifiants incorrects."
 
     return render_template_string(
         LOGIN_PAGE,
@@ -587,11 +719,107 @@ def home():
 
 
 # ============================================================
+# PANEL FUTURISTE
+# ============================================================
+
+@app.route("/panel")
+@login_required
+def futuristic_panel():
+    return page("""
+    <div class="panel-kicker">NEXUS NETWORK // INTERFACE HOLOGRAPHIQUE 3.0</div>
+    <h1>NEURAL CONTROL PANEL</h1>
+    <p class="small">Centre de contrôle interactif · télémétrie du serveur en direct</p>
+
+    <section class="panel-hero">
+      <div class="panel-frame">
+        <div class="panel-kicker">SYSTEM INITIALIZATION</div>
+        <div class="panel-loading" id="panelLoad">90%</div>
+        <div style="color:#42dfff;letter-spacing:2px">NEXUS CORE // LOADING</div>
+        <div class="panel-progress"><span></span></div>
+        <div class="panel-metrics">
+          <div class="panel-metric"><span class="small">CPU</span><strong id="panelCpu">--%</strong><span class="small">Charge processeur</span></div>
+          <div class="panel-metric"><span class="small">RAM</span><strong id="panelRam">--%</strong><span class="small">Mémoire vive</span></div>
+          <div class="panel-metric"><span class="small">UPTIME</span><strong id="panelClock" style="font-size:18px">--:--:--</strong><span class="small">Heure locale</span></div>
+        </div>
+        <div class="panel-actions" style="margin-top:17px">
+          <button type="button" onclick="panelRefresh()">⟳ Actualiser les mesures</button>
+          <button type="button" onclick="panelScan()">◎ Lancer un scan</button>
+          <button type="button" onclick="togglePanelGlow()">✧ Effet lumineux</button>
+        </div>
+        <p class="small" id="panelMessage" aria-live="polite">Initialisation du système…</p>
+      </div>
+      <div class="panel-frame panel-gauge-wrap">
+        <div class="panel-kicker">REACTOR // CORE ENERGY</div>
+        <div class="panel-gauge"></div><div class="panel-gauge-core"></div>
+        <div style="text-align:center;position:absolute;bottom:18px"><strong style="font-size:19px;color:#47eaff" id="panelStatus">CONNECTING</strong><div class="small">État de la connexion</div></div>
+      </div>
+    </section>
+
+    <section class="panel-hero">
+      <div class="panel-frame">
+        <div class="panel-kicker">GLOBAL NETWORK // MAP VIEW</div>
+        <div class="panel-map">
+          <div class="orbit"></div>
+          <svg viewBox="0 0 360 190" role="img" aria-label="Globe réseau décoratif animé">
+            <defs><radialGradient id="globeGlow"><stop stop-color="#27dfff" stop-opacity=".35"/><stop offset="1" stop-color="#152c75" stop-opacity=".05"/></radialGradient></defs>
+            <circle cx="180" cy="95" r="78" fill="url(#globeGlow)" stroke="#2bdfff" stroke-width="1.5"/>
+            <ellipse cx="180" cy="95" rx="36" ry="78" fill="none" stroke="#2bdfff" opacity=".8"/>
+            <ellipse cx="180" cy="95" rx="62" ry="78" fill="none" stroke="#2bdfff" opacity=".55"/>
+            <path d="M103 95H257M116 60H244M116 130H244M180 17V173" fill="none" stroke="#2bdfff" opacity=".55"/>
+            <path d="M133 48l19-12 17 7 9 18-13 12-4 18-17 8-8-17-16-9zM194 92l23-9 19 14-8 22-18 17-11-18z" fill="#25bfe8" opacity=".8"/>
+            <circle cx="143" cy="65" r="4" fill="#eaffff"><animate attributeName="r" values="3;7;3" dur="2s" repeatCount="indefinite"/></circle>
+            <circle cx="225" cy="107" r="4" fill="#eaffff"><animate attributeName="r" values="3;7;3" dur="1.6s" repeatCount="indefinite"/></circle>
+          </svg>
+        </div>
+        <div class="small">Nœuds visuels animés · représentation graphique du réseau</div>
+      </div>
+      <div class="panel-frame">
+        <div class="panel-kicker">LIVE TELEMETRY // ACTIVITY</div>
+        <h2>Analyse système</h2>
+        <div class="panel-bars" aria-label="Animation graphique"><i style="height:48%;--bar-low:24%"></i><i style="height:72%;--bar-low:42%"></i><i style="height:55%;--bar-low:28%"></i><i style="height:90%;--bar-low:45%"></i><i style="height:64%;--bar-low:30%"></i><i style="height:80%;--bar-low:38%"></i><i style="height:43%;--bar-low:22%"></i><i style="height:70%;--bar-low:35%"></i></div>
+        <div class="panel-console" id="panelConsole">&gt; NEXUS CORE READY<br>&gt; En attente des mesures…</div>
+      </div>
+    </section>
+
+    <div class="panel-frame">
+      <div class="panel-kicker">QUICK ACCESS // MODULES</div>
+      <h2>Accès rapide</h2>
+      <div class="panel-actions">
+        <a class="btn" href="/monitor">Moniteur CPU</a><a class="btn" href="/network">NEXUS NETWORK</a><a class="btn" href="/radar">Radar</a><a class="btn" href="/tools">Outils</a><a class="btn" href="/bookmarks">Bookmarks</a><a class="btn" href="/code">NEXUS CODE</a><a class="btn" href="/soundboard">Soundboard</a>
+        {% if admin %}<a class="btn" href="/terminal">Terminal CMD</a><a class="btn" href="/admin">Administration</a>{% endif %}
+        <a class="btn" href="/logout">Déconnexion</a>
+      </div>
+    </div>
+    <script>
+    let panelGlow=true, panelScanCount=0;
+    async function panelRefresh(){
+      const status=document.getElementById('panelStatus');
+      try{
+        const r=await fetch('/api/stats',{cache:'no-store'}); if(!r.ok) throw new Error('HTTP '+r.status);
+        const d=await r.json();
+        document.getElementById('panelCpu').textContent=d.cpu===null?'N/D':Number(d.cpu).toFixed(1)+'%';
+        document.getElementById('panelRam').textContent=d.ram===null?'N/D':Number(d.ram).toFixed(1)+'%';
+        status.textContent='ONLINE'; status.style.color='#57ffc2';
+        document.getElementById('panelLoad').textContent=d.psutil_available?'100%':'90%';
+        document.getElementById('panelConsole').innerHTML='&gt; API serveur : OK<br>&gt; CPU : '+(d.cpu===null?'indisponible':Number(d.cpu).toFixed(1)+'%')+'<br>&gt; RAM : '+(d.ram===null?'indisponible':Number(d.ram).toFixed(1)+'%')+'<br>&gt; '+(d.psutil_available?'Télémétrie active':'Installer psutil pour les mesures');
+        document.getElementById('panelMessage').textContent=d.psutil_available?'Mesures actualisées automatiquement.':'Serveur connecté. Installe psutil pour les mesures CPU/RAM.';
+      }catch(e){status.textContent='OFFLINE';status.style.color='#ff7373';document.getElementById('panelMessage').textContent='Impossible de joindre le serveur de mesures.';}
+    }
+    function panelScan(){panelScanCount++;document.getElementById('panelMessage').textContent='Scan n°'+panelScanCount+' : vérification de la connexion…';panelRefresh();}
+    function togglePanelGlow(){panelGlow=!panelGlow;document.querySelectorAll('.panel-frame').forEach(x=>{x.style.boxShadow=panelGlow?'inset 0 0 35px #4933a322,0 0 28px #315dff17':'none'});document.getElementById('panelMessage').textContent=panelGlow?'Effets lumineux activés.':'Effets lumineux réduits.';}
+    function panelClock(){document.getElementById('panelClock').textContent=new Date().toLocaleTimeString('fr-FR');}
+    panelClock();setInterval(panelClock,1000);panelRefresh();setInterval(panelRefresh,5000);
+    </script>
+    """)
+
+
+# ============================================================
 # TERMINAL SÉCURISÉ
 # ============================================================
 
 @app.route("/terminal")
 @login_required
+@admin_required
 def terminal():
     return page("""
     <h1>Terminal CMD sécurisé</h1>
@@ -620,13 +848,15 @@ Sélectionne une commande.</pre>
     }
     </script>
     """, commands=[
-        "whoami", "hostname", "ipconfig",
-        "systeminfo", "tasklist", "getmac", "ver"
+        "whoami", "hostname", "ipconfig", "systeminfo",
+        "tasklist", "getmac", "ver", "dir",
+        "python --version", "pip --version", "where python"
     ])
 
 
 @app.route("/api/command", methods=["POST"])
 @login_required
+@admin_required
 def api_command():
     if PUBLIC_MODE:
         return jsonify(
@@ -644,7 +874,11 @@ def api_command():
         "systeminfo": ["systeminfo"],
         "tasklist": ["tasklist"],
         "getmac": ["getmac"],
-        "ver": ["cmd", "/c", "ver"]
+        "ver": ["cmd", "/c", "ver"],
+        "dir": ["cmd", "/c", "dir"],
+        "python --version": ["python", "--version"],
+        "pip --version": ["python", "-m", "pip", "--version"],
+        "where python": ["where", "python"]
     }
 
     if command not in allowed:
@@ -685,481 +919,52 @@ def api_command():
 @login_required
 def monitor():
     return page("""
-    <style>
-    .control-panel{
-        background:linear-gradient(135deg,#071426,#101d35);
-        border:1px solid #087caa;
-        border-radius:16px;
-        padding:20px;
-        box-shadow:0 0 25px #00dfff18;
-    }
-    .monitor-grid{
-        display:grid;
-        grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
-        gap:15px;
-    }
-    .gauge{
-        width:180px;
-        height:180px;
-        border-radius:50%;
-        margin:20px auto;
-        display:grid;
-        place-items:center;
-        background:conic-gradient(#00eaff 0deg,#00eaff 0deg,#142c40 0deg);
-        box-shadow:0 0 25px #00eaff33;
-        transition:background .5s;
-    }
-    .gauge-inner{
-        width:145px;
-        height:145px;
-        border-radius:50%;
-        background:#081426;
-        display:grid;
-        place-content:center;
-        text-align:center;
-        border:1px solid #087caa;
-    }
-    .gauge-value{
-        font-size:35px;
-        color:#00eaff;
-        font-weight:bold;
-    }
-    .gauge-label{
-        font-size:12px;
-        color:#83c9df;
-        letter-spacing:3px;
-    }
-    .scan-line{
-        height:3px;
-        width:100%;
-        background:linear-gradient(90deg,transparent,#00eaff,transparent);
-        animation:scanline 2s linear infinite;
-        margin:15px 0;
-    }
-    @keyframes scanline{
-        from{transform:translateX(-100%)}
-        to{transform:translateX(100%)}
-    }
-    .panel-button{
-        background:#071e32;
-        border:1px solid #008eb5;
-        color:#00eaff;
-        padding:13px;
-        border-radius:8px;
-        cursor:pointer;
-        min-width:105px;
-        transition:.2s;
-    }
-    .panel-button:hover{
-        background:#07506b;
-        box-shadow:0 0 15px #00eaff66;
-        transform:translateY(-2px);
-    }
-    .panel-button.active{
-        background:#07506b;
-        color:white;
-        box-shadow:0 0 15px #00eaff66;
-    }
-    .status-light{
-        display:inline-block;
-        width:9px;
-        height:9px;
-        border-radius:50%;
-        background:#42ff9e;
-        box-shadow:0 0 10px #42ff9e;
-        margin-right:7px;
-    }
-    .system-line{
-        display:flex;
-        justify-content:space-between;
-        border-bottom:1px solid #16445a;
-        padding:10px 0;
-        gap:10px;
-    }
-    .bar-background{
-        height:9px;
-        background:#142c40;
-        border-radius:10px;
-        overflow:hidden;
-        margin-top:7px;
-    }
-    .bar-fill{
-        height:100%;
-        width:0%;
-        background:linear-gradient(90deg,#087caa,#00eaff);
-        transition:width .5s;
-        box-shadow:0 0 12px #00eaff;
-    }
-    #cpuChart{
-        width:100%;
-        height:150px;
-        display:block;
-    }
-    .alert-text{color:#ff7373}
-    .tiny{font-size:11px;color:#7198ad}
-    </style>
-
-    <h1>◈ NEXUS SYSTEM MONITOR</h1>
-    <p class="small">CENTRE DE SURVEILLANCE · PROCESSEUR ET MÉMOIRE</p>
-
-    <div class="scan-line"></div>
-
+    <h1>Moniteur système NEXUS</h1>
+    <p class="small">Mesures en direct de l'ordinateur qui héberge NEXUS.</p>
     <div class="monitor-grid">
-
-      <div class="control-panel">
-        <h2>◉ CPU CORE</h2>
-        <div class="gauge" id="cpuGauge">
-          <div class="gauge-inner">
-            <div class="gauge-value" id="cpuValue">--%</div>
-            <div class="gauge-label">PROCESSOR</div>
-          </div>
-        </div>
-        <div class="system-line">
-          <span>Charge CPU</span>
-          <b id="cpuText">En attente</b>
-        </div>
-        <div class="bar-background">
-          <div class="bar-fill" id="cpuBar"></div>
-        </div>
-      </div>
-
-      <div class="control-panel">
-        <h2>◈ MEMORY CORE</h2>
-        <div class="gauge" id="ramGauge">
-          <div class="gauge-inner">
-            <div class="gauge-value" id="ramValue">--%</div>
-            <div class="gauge-label">MEMORY</div>
-          </div>
-        </div>
-        <div class="system-line">
-          <span>RAM utilisée</span>
-          <b id="ramText">En attente</b>
-        </div>
-        <div class="bar-background">
-          <div class="bar-fill" id="ramBar"></div>
-        </div>
-      </div>
-
+      <div class="card"><div class="small">UTILISATION CPU</div><div class="monitor-value" id="cpuValue">--%</div><div class="meter"><span id="cpuBar"></span></div></div>
+      <div class="card"><div class="small">UTILISATION RAM</div><div class="monitor-value" id="ramValue">--%</div><div class="meter"><span id="ramBar"></span></div></div>
+      <div class="card"><div class="small">ÉTAT DU SYSTÈME</div><div class="monitor-value" id="monitorState">SCAN</div><p class="small" id="monitorInfo">Initialisation du moniteur…</p></div>
     </div>
-
-    <div class="control-panel" style="margin-top:15px">
-      <h2>▤ LIVE PERFORMANCE GRAPH</h2>
-      <canvas id="cpuChart"></canvas>
-      <div class="tiny">Historique des mesures CPU en temps réel</div>
+    <div class="card">
+      <h2>Courbe de performance</h2>
+      <div class="chart-wrap"><canvas id="monitorChart" width="900" height="180"></canvas></div>
+      <div class="monitor-actions">
+        <button type="button" id="pauseMonitor" onclick="toggleMonitor()">Mettre en pause</button>
+        <button type="button" onclick="resetMonitor()">Réinitialiser le graphique</button>
+        <button type="button" onclick="refreshMonitor()">Scanner maintenant</button>
+        <label style="display:flex;align-items:center;gap:6px;margin-left:8px"><input id="monitorAlerts" type="checkbox" style="width:auto" checked> Alertes CPU élevées</label>
+      </div>
+      <p class="small" id="monitorUpdated">En attente des premières mesures.</p>
     </div>
-
-    <div class="control-panel" style="margin-top:15px">
-      <h2>◈ CONTROL DECK</h2>
-      <p class="small">Commandes visuelles du panneau NEXUS</p>
-
-      <div style="display:flex;flex-wrap:wrap;gap:8px">
-        <button class="panel-button" onclick="runScan()" id="scanBtn">
-          ◉ SCAN
-        </button>
-        <button class="panel-button" onclick="toggleTurbo()" id="turboBtn">
-          ⚡ TURBO
-        </button>
-        <button class="panel-button" onclick="togglePause()" id="pauseBtn">
-          Ⅱ PAUSE
-        </button>
-        <button class="panel-button" onclick="resetPanel()">
-          ↻ RESET
-        </button>
-        <button class="panel-button" onclick="testAlert()">
-          ⚠ ALERTE
-        </button>
-      </div>
-
-      <div class="system-line" style="margin-top:15px">
-        <span>État du système</span>
-        <b id="systemStatus" class="good">OPÉRATIONNEL</b>
-      </div>
-      <div class="system-line">
-        <span>Mode visuel</span>
-        <b id="modeStatus">NORMAL</b>
-      </div>
-      <div class="system-line">
-        <span>Dernière mesure</span>
-        <b id="lastUpdate">En attente</b>
-      </div>
-      <p id="panelMessage" class="small">
-        Système prêt. En attente de commande.
-      </p>
-    </div>
-
-    <div class="control-panel" style="margin-top:15px">
-      <h2>▣ SYSTEM INFORMATION</h2>
-      <div class="system-line">
-        <span>Nom du PC</span><b id="pcName">--</b>
-      </div>
-      <div class="system-line">
-        <span>Processeur</span><b>Mesure CPU système</b>
-      </div>
-      <div class="system-line">
-        <span>Surveillance</span><b><span class="status-light"></span>ACTIVE</b>
-      </div>
-      <div class="system-line">
-        <span>Version</span><b>NEXUS 3.0</b>
-      </div>
-    </div>
-
     <script>
-    let cpuHistory=[];
-    let paused=false;
-    let turbo=false;
-    let alertTimer=null;
-
-    function setGauge(id,value){
-      const angle=value*3.6;
-      document.getElementById(id).style.background=
-        "conic-gradient(#00eaff 0deg,#00eaff "+angle+
-        "deg,#142c40 "+angle+"deg)";
+    let monitorRunning=true, monitorTimer=null, monitorSamples=[];
+    const chart=document.getElementById('monitorChart');
+    const ctx=chart.getContext('2d');
+    function drawMonitor(){
+      const w=chart.width,h=chart.height;ctx.clearRect(0,0,w,h);
+      ctx.strokeStyle='#27365f';ctx.lineWidth=1;
+      for(let y=0;y<=4;y++){const yy=10+y*(h-20)/4;ctx.beginPath();ctx.moveTo(0,yy);ctx.lineTo(w,yy);ctx.stroke();}
+      if(monitorSamples.length<2)return;
+      ctx.beginPath();monitorSamples.forEach((v,i)=>{const x=i*(w-20)/Math.max(1,monitorSamples.length-1)+10;const y=h-10-(v*(h-20)/100);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});
+      ctx.strokeStyle='#a78bfa';ctx.lineWidth=3;ctx.shadowColor='#7c5cff';ctx.shadowBlur=10;ctx.stroke();ctx.shadowBlur=0;
     }
-
-    function drawGraph(){
-      const canvas=document.getElementById("cpuChart");
-      const ctx=canvas.getContext("2d");
-      const width=canvas.clientWidth;
-      const height=150;
-      const ratio=window.devicePixelRatio||1;
-
-      canvas.width=width*ratio;
-      canvas.height=height*ratio;
-      ctx.scale(ratio,ratio);
-      ctx.clearRect(0,0,width,height);
-
-      ctx.strokeStyle="#16445a";
-      ctx.lineWidth=1;
-
-      for(let i=1;i<5;i++){
-        ctx.beginPath();
-        ctx.moveTo(0,height*i/5);
-        ctx.lineTo(width,height*i/5);
-        ctx.stroke();
-      }
-
-      if(cpuHistory.length<2)return;
-
-      ctx.beginPath();
-      ctx.strokeStyle="#00eaff";
-      ctx.lineWidth=2;
-      ctx.shadowBlur=10;
-      ctx.shadowColor="#00eaff";
-
-      cpuHistory.forEach((value,index)=>{
-        const x=index*width/(cpuHistory.length-1);
-        const y=height-(value/100)*(height-12)-6;
-        if(index===0)ctx.moveTo(x,y);
-        else ctx.lineTo(x,y);
-      });
-
-      ctx.stroke();
-      ctx.shadowBlur=0;
-    }
-
-    async function updateStats(){
-      if(paused)return;
-
+    function resetMonitor(){monitorSamples=[];drawMonitor();}
+    function toggleMonitor(){monitorRunning=!monitorRunning;document.getElementById('pauseMonitor').textContent=monitorRunning?'Mettre en pause':'Reprendre';if(monitorRunning)refreshMonitor();}
+    async function refreshMonitor(){
       try{
-        const response=await fetch("/api/stats");
-        const data=await response.json();
-
-        if(data.cpu!==null){
-          const cpu=Math.max(0,Math.min(100,data.cpu));
-          document.getElementById("cpuValue").textContent=cpu+"%";
-          document.getElementById("cpuText").textContent=cpu+"%";
-          document.getElementById("cpuBar").style.width=cpu+"%";
-          setGauge("cpuGauge",cpu);
-
-          cpuHistory.push(cpu);
-          if(cpuHistory.length>35)cpuHistory.shift();
-        }
-
-        if(data.ram!==null){
-          const ram=Math.max(0,Math.min(100,data.ram));
-          document.getElementById("ramValue").textContent=ram+"%";
-          document.getElementById("ramText").textContent=ram+"%";
-          document.getElementById("ramBar").style.width=ram+"%";
-          setGauge("ramGauge",ram);
-        }
-
-        document.getElementById("lastUpdate").textContent=
-          new Date().toLocaleTimeString("fr-FR");
-
-        document.getElementById("pcName").textContent=
-          location.hostname==="localhost"?"Ordinateur local":location.hostname;
-
-        drawGraph();
-
-      }catch(error){
-        document.getElementById("systemStatus").textContent="CONNEXION PERDUE";
-        document.getElementById("systemStatus").className="alert-text";
-      }
+        const response=await fetch('/api/stats',{cache:'no-store'});const d=await response.json();
+        if(!d.psutil_available){document.getElementById('monitorState').textContent='PSUTIL';document.getElementById('monitorInfo').textContent='Installe psutil sur le PC serveur : python -m pip install psutil';return;}
+        const cpu=Number(d.cpu),ram=Number(d.ram);
+        document.getElementById('cpuValue').textContent=cpu.toFixed(1)+'%';document.getElementById('ramValue').textContent=ram.toFixed(1)+'%';
+        document.getElementById('cpuBar').style.width=cpu+'%';document.getElementById('ramBar').style.width=ram+'%';
+        document.getElementById('monitorState').textContent=cpu>=90?'CHARGE':'ACTIF';document.getElementById('monitorInfo').textContent='CPU et mémoire mesurés sur le serveur.';
+        monitorSamples.push(cpu);if(monitorSamples.length>50)monitorSamples.shift();drawMonitor();
+        document.getElementById('monitorUpdated').textContent='Dernière mesure : '+new Date().toLocaleTimeString('fr-FR');
+        if(cpu>=90&&document.getElementById('monitorAlerts').checked)document.getElementById('monitorInfo').textContent='Alerte : utilisation CPU élevée.';
+      }catch(e){document.getElementById('monitorState').textContent='ERREUR';document.getElementById('monitorInfo').textContent='Impossible de joindre /api/stats.';}
     }
-
-    function runScan(){
-      const message=document.getElementById("panelMessage");
-      const status=document.getElementById("systemStatus");
-      const button=document.getElementById("scanBtn");
-
-      button.classList.add("active");
-      message.textContent="Analyse visuelle du système en cours...";
-      status.textContent="SCAN EN COURS";
-
-      setTimeout(()=>{
-        button.classList.remove("active");
-        status.textContent="OPÉRATIONNEL";
-        message.textContent="Analyse terminée. Mesures actualisées.";
-        updateStats();
-      },1800);
-    }
-
-    function toggleTurbo(){
-      turbo=!turbo;
-      document.getElementById("turboBtn").classList.toggle("active",turbo);
-      document.getElementById("modeStatus").textContent=
-        turbo?"TURBO VISUEL":"NORMAL";
-
-      document.getElementById("panelMessage").textContent=
-        turbo?"Mode turbo visuel activé.":"Mode normal rétabli.";
-    }
-
-    function togglePause(){
-      paused=!paused;
-
-      document.getElementById("pauseBtn").textContent=
-        paused?"▶ REPRENDRE":"Ⅱ PAUSE";
-
-      document.getElementById("pauseBtn").classList.toggle("active",paused);
-
-      document.getElementById("systemStatus").textContent=
-        paused?"MESURES EN PAUSE":"OPÉRATIONNEL";
-
-      document.getElementById("panelMessage").textContent=
-        paused?"Actualisation des graphiques suspendue.":
-        "Actualisation reprise.";
-
-      if(!paused)updateStats();
-    }
-
-    function resetPanel(){
-      cpuHistory=[];
-      drawGraph();
-      paused=false;
-      turbo=false;
-
-      document.getElementById("pauseBtn").textContent="Ⅱ PAUSE";
-      document.getElementById("pauseBtn").classList.remove("active");
-      document.getElementById("turboBtn").classList.remove("active");
-      document.getElementById("modeStatus").textContent="NORMAL";
-      document.getElementById("systemStatus").textContent="OPÉRATIONNEL";
-      document.getElementById("panelMessage").textContent="Panneau réinitialisé.";
-
-      updateStats();
-    }
-
-    function testAlert(){
-      const message=document.getElementById("panelMessage");
-      const status=document.getElementById("systemStatus");
-
-      message.textContent="TEST D'ALERTE VISUELLE : aucune panne détectée.";
-      status.textContent="TEST ALERTE";
-      status.className="alert-text";
-
-      clearTimeout(alertTimer);
-      alertTimer=setTimeout(()=>{
-        status.textContent="OPÉRATIONNEL";
-        status.className="good";
-      },2500);
-    }
-
-    updateStats();
-    setInterval(updateStats,2500);
-    window.addEventListener("resize",drawGraph);
-    </script>
-    """)
-
-@login_required
-def monitor():
-    return page("""
-    <h1>Moniteur système</h1>
-    <div class="grid">
-      <div class="card">
-        <h2>CPU</h2>
-        <div class="number" id="cpuValue">--</div>
-        <div class="chart-wrap"><canvas id="cpuChart"></canvas></div>
-      </div>
-      <div class="card">
-        <h2>RAM</h2>
-        <div class="number" id="ramValue">--</div>
-        <div class="chart-wrap"><canvas id="ramChart"></canvas></div>
-      </div>
-    </div>
-    <p class="small">Actualisation automatique. psutil est nécessaire pour les mesures.</p>
-    <script>
-    let cpuHistory=[],ramHistory=[];
-
-    function draw(id,values){
-      const c=document.getElementById(id);
-      const ctx=c.getContext("2d");
-      const w=c.clientWidth,h=c.clientHeight;
-      const dpr=window.devicePixelRatio||1;
-      c.width=w*dpr;c.height=h*dpr;
-      ctx.scale(dpr,dpr);
-      ctx.clearRect(0,0,w,h);
-      ctx.strokeStyle="#18384b";
-
-      for(let i=1;i<4;i++){
-        ctx.beginPath();
-        ctx.moveTo(0,h*i/4);
-        ctx.lineTo(w,h*i/4);
-        ctx.stroke();
-      }
-
-      if(values.length<2)return;
-
-      ctx.strokeStyle="#00eaff";
-      ctx.lineWidth=2;
-      ctx.beginPath();
-
-      values.forEach((v,i)=>{
-        const x=i*w/(values.length-1);
-        const y=h-(v/100)*(h-12)-6;
-        if(i===0)ctx.moveTo(x,y);
-        else ctx.lineTo(x,y);
-      });
-
-      ctx.stroke();
-    }
-
-    async function loadStats(){
-      try{
-        const r=await fetch("/api/stats");
-        const d=await r.json();
-
-        document.getElementById("cpuValue").textContent=
-          d.cpu===null?"N/D":d.cpu+"%";
-
-        document.getElementById("ramValue").textContent=
-          d.ram===null?"N/D":d.ram+"%";
-
-        if(d.cpu!==null){
-          cpuHistory.push(d.cpu);
-          if(cpuHistory.length>24)cpuHistory.shift();
-        }
-
-        if(d.ram!==null){
-          ramHistory.push(d.ram);
-          if(ramHistory.length>24)ramHistory.shift();
-        }
-
-        draw("cpuChart",cpuHistory);
-        draw("ramChart",ramHistory);
-      }catch(e){}
-    }
-
-    loadStats();
-    setInterval(loadStats,2500);
+    refreshMonitor();monitorTimer=setInterval(()=>{if(monitorRunning)refreshMonitor();},2500);
     </script>
     """)
 
@@ -1328,58 +1133,41 @@ def safe_calculate(expression):
 @login_required
 def tools_page():
     return page("""
-    <h1>Boîte à outils</h1>
+    <h1>Boîte à outils NEXUS</h1>
     <div class="grid">
-      <div class="card">
-        <h2>Calculatrice</h2>
-        <input id="calc" placeholder="Exemple : 25*4+10">
-        <button onclick="calculate()">Calculer</button>
-        <p id="calcresult" class="good"></p>
-      </div>
-      <div class="card">
-        <h2>Générateur de mot de passe</h2>
-        <button onclick="password()">Générer</button>
-        <p id="passresult" class="good"></p>
-        <button onclick="copyPassword()">Copier</button>
-      </div>
-      <div class="card">
-        <h2>Horloge</h2>
-        <div class="number" id="clock"></div>
-      </div>
+      <div class="card"><h2>Calculatrice</h2><input id="calc" placeholder="Exemple : 25*4+10"><button onclick="calculate()">Calculer</button><p id="calcresult" class="good"></p></div>
+      <div class="card"><h2>Générateur de mot de passe</h2><button onclick="password()">Générer</button><p id="passresult" class="good"></p><button onclick="copyPassword()">Copier</button></div>
+      <div class="card"><h2>Horloge</h2><div class="number" id="clock"></div></div>
+    </div>
+    <div class="card tool-panel"><h2>Bloc-notes</h2><p class="small">Le texte est sauvegardé automatiquement dans ce navigateur.</p><textarea id="nexusNotes" placeholder="Écris tes notes ici…"></textarea><button onclick="saveNotes()">Enregistrer</button><button onclick="clearNotes()">Effacer</button><span id="notesStatus" class="small"></span></div>
+    <div class="card"><h2>Tables de multiplication</h2><div class="grid"><div><label for="tableNumber">Choisir une table</label><select id="tableNumber" onchange="showTable()">{% for n in range(1,13) %}<option value="{{ n }}">Table de {{ n }}</option>{% endfor %}</select></div></div><div id="tableOutput" class="grid"></div></div>
+    <div class="grid">
+      <div class="card"><h2>Chronomètre</h2><div class="timer-display" id="stopwatchDisplay">00:00.0</div><button onclick="startStopwatch()">Démarrer</button><button onclick="pauseStopwatch()">Pause</button><button onclick="resetStopwatch()">Réinitialiser</button></div>
+      <div class="card"><h2>Minuteur</h2><label>Durée en minutes</label><input id="timerMinutes" type="number" min="0" max="999" value="1"><label>Secondes</label><input id="timerSeconds" type="number" min="0" max="59" value="0"><div class="timer-display" id="timerDisplay">01:00</div><button onclick="startTimer()">Lancer</button><button onclick="pauseTimer()">Pause</button><button onclick="resetTimer()">Réinitialiser</button></div>
+      <div class="card"><h2>Alarme</h2><label>Heure de l'alarme</label><input id="alarmTime" type="time"><button onclick="setAlarm()">Activer l'alarme</button><button onclick="stopAlarm()">Désactiver</button><p id="alarmStatus" class="small">Alarme désactivée.</p></div>
     </div>
     <script>
-    async function calculate(){
-      const expression=document.getElementById("calc").value;
-      const r=await nexusPost("/api/calculate",{expression:expression});
-      const d=await r.json();
-      document.getElementById("calcresult").textContent=
-        d.ok?d.result:d.error;
-    }
-
-    function password(){
-      const chars="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
-      const a=new Uint32Array(20);
-      crypto.getRandomValues(a);
-      let p="";
-      for(let i=0;i<18;i++)p+=chars[a[i]%chars.length];
-      document.getElementById("passresult").textContent=p;
-    }
-
-    function copyPassword(){
-      const p=document.getElementById("passresult").textContent;
-      if(p)navigator.clipboard.writeText(p);
-    }
-
-    function tick(){
-      document.getElementById("clock").textContent=
-        new Date().toLocaleString("fr-FR");
-    }
-
-    tick();
-    setInterval(tick,1000);
+    async function calculate(){const r=await nexusPost('/api/calculate',{expression:document.getElementById('calc').value});const d=await r.json();document.getElementById('calcresult').textContent=d.ok?d.result:d.error;}
+    function password(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';const a=new Uint32Array(20);crypto.getRandomValues(a);let p='';for(let i=0;i<18;i++)p+=chars[a[i]%chars.length];document.getElementById('passresult').textContent=p;}
+    function copyPassword(){const p=document.getElementById('passresult').textContent;if(p)navigator.clipboard.writeText(p).catch(()=>{});}
+    function tick(){document.getElementById('clock').textContent=new Date().toLocaleString('fr-FR');}tick();setInterval(tick,1000);
+    const notes=document.getElementById('nexusNotes');notes.value=localStorage.getItem('nexus_notes')||'';
+    function saveNotes(){localStorage.setItem('nexus_notes',notes.value);document.getElementById('notesStatus').textContent='Notes enregistrées.';}
+    function clearNotes(){if(confirm('Effacer toutes les notes ?')){notes.value='';saveNotes();}}
+    function showTable(){const n=Number(document.getElementById('tableNumber').value);document.getElementById('tableOutput').innerHTML=Array.from({length:12},(_,i)=>`<div class="card">${n} × ${i+1} = <b>${n*(i+1)}</b></div>`).join('');}showTable();
+    let swStart=0,swElapsed=0,swTick=null;function fmt(ms){let t=Math.floor(ms/100),d=t%10;t=Math.floor(t/10);let sec=t%60,min=Math.floor(t/60);return String(min).padStart(2,'0')+':'+String(sec).padStart(2,'0')+'.'+d;}
+    function updateSw(){document.getElementById('stopwatchDisplay').textContent=fmt(swElapsed+(swTick?Date.now()-swStart:0));}
+    function startStopwatch(){if(!swTick){swStart=Date.now();swTick=setInterval(updateSw,50);}}function pauseStopwatch(){if(swTick){swElapsed+=Date.now()-swStart;clearInterval(swTick);swTick=null;updateSw();}}function resetStopwatch(){pauseStopwatch();swElapsed=0;updateSw();}
+    let timerEnd=0,timerRemain=0,timerTick=null;function fmtTimer(sec){return String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');}
+    function updateTimer(){timerRemain=Math.max(0,Math.ceil((timerEnd-Date.now())/1000));document.getElementById('timerDisplay').textContent=fmtTimer(timerRemain);if(timerRemain<=0){pauseTimer();beep();alert('Le minuteur est terminé !');}}
+    function startTimer(){if(timerTick)return;if(timerRemain<=0)timerRemain=Math.max(0,Number(document.getElementById('timerMinutes').value||0)*60+Number(document.getElementById('timerSeconds').value||0));if(timerRemain<=0)return;timerEnd=Date.now()+timerRemain*1000;timerTick=setInterval(updateTimer,250);updateTimer();}
+    function pauseTimer(){if(timerTick){clearInterval(timerTick);timerTick=null;timerRemain=Math.max(0,Math.ceil((timerEnd-Date.now())/1000));document.getElementById('timerDisplay').textContent=fmtTimer(timerRemain);}}
+    function resetTimer(){pauseTimer();timerRemain=Math.max(0,Number(document.getElementById('timerMinutes').value||0)*60+Number(document.getElementById('timerSeconds').value||0));document.getElementById('timerDisplay').textContent=fmtTimer(timerRemain);}
+    let alarmTick=null,alarmTarget='';function setAlarm(){const value=document.getElementById('alarmTime').value;if(!value){alert('Choisis une heure.');return;}alarmTarget=value;if(alarmTick)clearInterval(alarmTick);document.getElementById('alarmStatus').textContent='Alarme activée pour '+value+'. Garde cette page ouverte.';alarmTick=setInterval(()=>{const now=new Date();const current=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');if(current===alarmTarget){stopAlarm();beep();alert('⏰ C’est l’heure !');}},1000);}
+    function stopAlarm(){if(alarmTick)clearInterval(alarmTick);alarmTick=null;document.getElementById('alarmStatus').textContent='Alarme désactivée.';}
+    function beep(){try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;const c=new C(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.12;o.start();setTimeout(()=>{o.stop();c.close();},650);}catch(e){}}
     </script>
     """)
-
 
 @app.route("/api/calculate", methods=["POST"])
 @login_required
@@ -1528,6 +1316,25 @@ def code_library():
     return page("""
     <h1>NEXUS CODE</h1>
     <p>Bibliothèque de codes publiés par l'administrateur.</p>
+    <script>
+    function copySnippet(button){
+      const card=button.closest('.snippet-card');
+      const code=card.querySelector('.snippet-code').textContent;
+      if(navigator.clipboard && window.isSecureContext){
+        navigator.clipboard.writeText(code).then(
+          ()=>{button.textContent="Copié !";setTimeout(()=>button.textContent="Copier le code",1600)},
+          ()=>{button.textContent="Copie impossible"}
+        );
+      }else{
+        const area=document.createElement("textarea");
+        area.value=code;document.body.appendChild(area);area.select();
+        try{document.execCommand("copy");button.textContent="Copié !"}
+        catch(e){button.textContent="Copie impossible"}
+        area.remove();setTimeout(()=>button.textContent="Copier le code",1600);
+      }
+    }
+    </script>
+
 
     {% if admin %}
     <div class="card">
@@ -1544,10 +1351,11 @@ def code_library():
     {% endif %}
 
     {% for item in items %}
-    <div class="card">
+    <div class="card snippet-card">
       <h2>{{ item.title }}</h2>
       <p class="small">{{ item.language }}</p>
-      <pre>{{ item.code }}</pre>
+      <button type="button" onclick="copySnippet(this)">Copier le code</button>
+      <pre class="snippet-code">{{ item.code }}</pre>
 
       {% if admin %}
       <form method="post">
@@ -1567,6 +1375,144 @@ def code_library():
 
 
 # ============================================================
+# NEXUS SOUNDBOARD
+# ============================================================
+
+ALLOWED_SOUND_EXTENSIONS = {"mp3", "wav", "ogg", "oga", "m4a", "aac", "webm"}
+SOUND_COLORS = {"blue": "#2878ff", "cyan": "#00d9ff", "violet": "#8b5cf6", "pink": "#ff4fa3", "orange": "#ff8a24", "green": "#20c878", "red": "#ff3b4e", "yellow": "#ffd52a", "turquoise": "#18d6c5", "white": "#e8f1ff"}
+
+@app.route("/uploads/sounds/<path:filename>")
+@login_required
+def sound_file(filename):
+    # Les fichiers audio sont servis uniquement aux utilisateurs connectés.
+    return send_from_directory(SOUND_DIR, filename, as_attachment=False)
+
+@app.route("/soundboard", methods=["GET", "POST"])
+@login_required
+def soundboard():
+    con = connect()
+    notice = ""
+    is_admin = session.get("role") == "admin"
+
+    if request.method == "POST":
+        if not is_admin:
+            abort(403)
+        action = request.form.get("action", "add")
+        if action == "add":
+            title = request.form.get("title", "").strip()[:60]
+            upload = request.files.get("sound")
+            color_key = request.form.get("color", "blue")
+            if not title or not upload or not upload.filename:
+                notice = "Ajoute un nom et un fichier audio."
+            else:
+                original = secure_filename(upload.filename)
+                ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+                if ext not in ALLOWED_SOUND_EXTENSIONS:
+                    notice = "Format refusé. Utilise MP3, WAV, OGG, M4A, AAC ou WEBM."
+                else:
+                    stored = secrets.token_hex(12) + "." + ext
+                    upload.save(SOUND_DIR / stored)
+                    con.execute(
+                        "INSERT INTO sounds(title,filename,color) VALUES (?,?,?)",
+                        (title, stored, SOUND_COLORS.get(color_key, SOUND_COLORS["blue"]))
+                    )
+                    con.commit()
+                    notice = "Son ajouté au Soundboard !"
+        elif action == "color":
+            sound_id = request.form.get("sound_id", type=int)
+            color = request.form.get("custom_color", "#2878ff")
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                notice = "Couleur invalide."
+            else:
+                cur = con.execute("UPDATE sounds SET color=? WHERE id=?", (color, sound_id))
+                con.commit()
+                notice = "Couleur du bouton mise à jour." if cur.rowcount else "Son introuvable."
+        elif action == "delete":
+            sound_id = request.form.get("sound_id", type=int)
+            item = con.execute("SELECT filename FROM sounds WHERE id=?", (sound_id,)).fetchone()
+            if item:
+                con.execute("DELETE FROM sounds WHERE id=?", (sound_id,))
+                con.commit()
+                try:
+                    (SOUND_DIR / item["filename"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                notice = "Son supprimé."
+
+    sounds = con.execute("SELECT id,title,filename,color FROM sounds ORDER BY id DESC").fetchall()
+    con.close()
+    return page(r"""
+    <style>
+      .sound-palette{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:8px 0 14px}.sound-palette label{display:flex;align-items:center;gap:5px;padding:7px;border:1px solid #ffffff22;border-radius:8px;cursor:pointer}
+      .sound-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:20px;margin-top:22px}
+      .sound-tile{min-height:190px;border:1px solid color-mix(in srgb,var(--sound-color) 75%,white);border-radius:18px;background:radial-gradient(circle at 50% 35%,color-mix(in srgb,var(--sound-color) 22%,#111b3a),#080d20 72%);box-shadow:0 0 20px color-mix(in srgb,var(--sound-color) 32%,transparent),inset 0 0 18px #ffffff0a;padding:14px 10px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;position:relative;overflow:hidden;transition:transform .2s,box-shadow .2s}
+      .sound-tile:hover{transform:translateY(-4px);box-shadow:0 0 28px color-mix(in srgb,var(--sound-color) 55%,transparent)}
+      .sound-tile:before{content:'';position:absolute;width:120px;height:120px;top:2px;left:calc(50% - 60px);border-radius:50%;background:var(--sound-color);filter:blur(40px);opacity:.24;pointer-events:none}
+      .sound-play{width:112px;height:112px;min-height:112px;flex:0 0 112px;border:5px solid #e8f1ff;background:radial-gradient(circle at 35% 28%,color-mix(in srgb,var(--sound-color) 65%,white),var(--sound-color) 58%,color-mix(in srgb,var(--sound-color) 65%,black));border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-size:48px;line-height:1;text-shadow:0 2px 8px #0009;box-shadow:0 0 0 4px #ffffff22,0 0 22px var(--sound-color),inset 0 3px 8px #ffffff66;margin:0;padding:0;cursor:pointer;transition:transform .15s,filter .15s}
+      .sound-play:hover{filter:brightness(1.16)}.sound-play:active{transform:scale(.91)}
+      .sound-name{margin:12px 0 0;overflow-wrap:anywhere;font-weight:700;max-width:100%;z-index:1}
+      .sound-delete{font-size:11px;padding:6px 9px;margin-top:8px;z-index:1}
+      .sound-color-form{display:flex;align-items:center;gap:6px;margin-top:8px;z-index:1}.sound-color-form input[type=color]{width:30px;height:26px;padding:2px;border:0;background:transparent;cursor:pointer}.sound-color-form button{font-size:10px;padding:5px 7px;margin:0}
+      .sound-wave{display:inline-flex;gap:3px;height:15px;align-items:center;margin-bottom:8px;z-index:1}
+      .sound-wave i{width:3px;height:5px;background:var(--sound-color);border-radius:4px}
+      .sound-tile.playing .sound-wave i{animation:soundWave .45s ease-in-out infinite alternate}
+      .sound-wave i:nth-child(2){animation-delay:.1s}.sound-wave i:nth-child(3){animation-delay:.2s}.sound-wave i:nth-child(4){animation-delay:.3s}
+      @keyframes soundWave{to{height:15px;box-shadow:0 0 8px var(--sound-color)}}
+      @media(max-width:520px){.sound-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.sound-tile{min-height:170px}.sound-play{width:96px;height:96px;min-height:96px;flex-basis:96px;font-size:42px}}
+    </style>
+    <h1>♫ NEXUS SOUNDBOARD</h1>
+    <p class="small">Clique sur un bouton pour jouer son son, comme sur Myinstants.</p>
+    {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div><h2>Lecteur audio</h2><p class="small" id="soundStatus" aria-live="polite">Prêt à jouer.</p></div>
+        <button type="button" onclick="stopAllSounds()">■ Arrêter tous les sons</button>
+      </div>
+      {% if sounds %}<div class="sound-grid">
+        {% for sound in sounds %}
+        <div class="sound-tile" style="--sound-color:{{ sound.color }}" id="tile-{{ sound.id }}">
+          <span class="sound-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <button class="sound-play" type="button" aria-label="Jouer {{ sound.title }}" title="Jouer {{ sound.title }}" onclick="playSound({{ sound.id }})">♫</button>
+          <div class="sound-name">{{ sound.title }}</div>
+          <audio id="audio-{{ sound.id }}" preload="none" src="{{ url_for('sound_file', filename=sound.filename) }}"></audio>
+          {% if admin %}
+          <form class="sound-color-form" method="post" title="Changer la couleur de ce bouton"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="color"><input type="hidden" name="sound_id" value="{{ sound.id }}"><input type="color" name="custom_color" value="{{ sound.color if sound.color and sound.color.startswith('#') else '#2878ff' }}" aria-label="Nouvelle couleur"><button type="submit">Couleur</button></form>
+          <form method="post" onsubmit="return confirm('Supprimer ce son ?')"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="sound_id" value="{{ sound.id }}"><button class="sound-delete" type="submit">✕ Supprimer</button></form>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>{% else %}<p class="small">Aucun son pour le moment. L'administrateur peut ajouter les premiers sons ci-dessous.</p>{% endif %}
+    </div>
+    {% if admin %}
+    <div class="card">
+      <h2>＋ Ajouter un son</h2>
+      <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add">
+        <label>Nom du bouton</label><input name="title" maxlength="60" placeholder="Ex : Bruit de laser" required>
+        <label>Fichier audio</label><input type="file" name="sound" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.webm" required>
+        <label>Couleur du bouton (10 couleurs)</label><div class="sound-palette"><label><input type="radio" name="color" value="blue" checked> 🔵 Bleu</label><label><input type="radio" name="color" value="cyan"> 🩵 Cyan</label><label><input type="radio" name="color" value="violet"> 🟣 Violet</label><label><input type="radio" name="color" value="pink"> 🩷 Rose</label><label><input type="radio" name="color" value="orange"> 🟠 Orange</label><label><input type="radio" name="color" value="green"> 🟢 Vert</label><label><input type="radio" name="color" value="red"> 🔴 Rouge</label><label><input type="radio" name="color" value="yellow"> 🟡 Jaune</label><label><input type="radio" name="color" value="turquoise"> 🟦 Turquoise</label><label><input type="radio" name="color" value="white"> ⚪ Blanc</label></div>
+        <p class="small">Formats acceptés : MP3, WAV, OGG, M4A, AAC, WEBM · 20 Mo maximum par envoi.</p>
+        <button type="submit">⬆ Ajouter au Soundboard</button>
+      </form>
+    </div>
+    {% endif %}
+    <script>
+    const soundIds={{ sounds|map(attribute='id')|list|tojson }};
+    function playSound(id){
+      const audio=document.getElementById('audio-'+id);if(!audio)return;
+      audio.currentTime=0;
+      document.querySelectorAll('.sound-tile').forEach(t=>t.classList.remove('playing'));
+      document.getElementById('tile-'+id)?.classList.add('playing');
+      document.getElementById('soundStatus').textContent='Lecture : '+document.querySelector('#tile-'+id+' .sound-name').textContent;
+      audio.play().catch(()=>{document.getElementById('soundStatus').textContent='Lecture impossible : vérifie le format du fichier.';});
+      audio.onended=()=>{document.getElementById('tile-'+id)?.classList.remove('playing');document.getElementById('soundStatus').textContent='Prêt à jouer.';};
+    }
+    function stopAllSounds(){soundIds.forEach(id=>{const a=document.getElementById('audio-'+id);if(a){a.pause();a.currentTime=0;}});document.querySelectorAll('.sound-tile').forEach(t=>t.classList.remove('playing'));document.getElementById('soundStatus').textContent='Tous les sons sont arrêtés.';}
+    </script>
+    """, sounds=sounds, admin=is_admin, notice=notice)
+
+
+# ============================================================
 # ADMINISTRATION
 # ============================================================
 
@@ -1575,6 +1521,7 @@ def code_library():
 @admin_required
 def admin():
     con = connect()
+    notice = request.args.get("notice", "")
 
     if request.method == "POST":
         action = request.form.get("action")
@@ -1590,12 +1537,23 @@ def admin():
 
         elif action == "delete_user":
             user_id = request.form.get("user_id", type=int)
-
-            con.execute(
-                "DELETE FROM users WHERE id=? AND role!='admin'",
+            target = con.execute(
+                "SELECT username FROM users WHERE id=? AND role!='admin'",
                 (user_id,)
-            )
-            con.commit()
+            ).fetchone()
+            if target and target["username"] != session.get("user"):
+                con.execute(
+                    "INSERT OR REPLACE INTO deleted_accounts(username) VALUES (?)",
+                    (target["username"],)
+                )
+                cur = con.execute(
+                    "DELETE FROM users WHERE id=? AND role!='admin'",
+                    (user_id,)
+                )
+                con.commit()
+                notice = "Le compte " + target["username"] + " a bien été supprimé." if cur.rowcount else "Aucun compte supprimé."
+            else:
+                notice = "Suppression impossible pour ce compte."
 
     users = con.execute(
         "SELECT id,username,role FROM users ORDER BY id"
@@ -1609,6 +1567,7 @@ def admin():
 
     return page("""
     <h1>Centre administrateur</h1>
+    {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
 
     <div class="card">
       <h2>Mode maintenance</h2>
@@ -1635,7 +1594,7 @@ def admin():
         <input type="hidden" name="csrf" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="delete_user">
         <input type="hidden" name="user_id" value="{{ u.id }}">
-        <button>Supprimer ce compte</button>
+        <button onclick="return confirm('Confirmer la suppression du compte {{ u.username }} ?')">Supprimer ce compte</button>
       </form>
       {% endif %}
       {% endfor %}
@@ -1649,7 +1608,8 @@ def admin():
     </div>
     """,
     users=users,
-    maintenance=maintenance)
+    maintenance=maintenance,
+    notice=notice)
 
 
 # ============================================================
