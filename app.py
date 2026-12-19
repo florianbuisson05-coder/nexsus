@@ -514,7 +514,8 @@ PAGE = """
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="icon" type="image/svg+xml" href="{{ url_for('favicon') }}">
+<link rel="icon" type="image/gif" href="{{ url_for('static', filename='nexus-favicon.gif') }}">
+<link rel="alternate icon" type="image/svg+xml" href="{{ url_for('favicon') }}">
 <title>NEXUS 26.1</title>
 <style>""" + STYLE + """</style>
 </head>
