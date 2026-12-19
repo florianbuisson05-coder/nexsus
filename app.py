@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from flask import (
     Flask, request, redirect, session, render_template_string,
-    jsonify, abort, url_for, send_from_directory
+    jsonify, abort, url_for, send_from_directory, Response
 )
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -54,6 +54,8 @@ app.secret_key = secret
 PUBLIC_MODE = os.environ.get("NEXUS_PUBLIC") == "1"
 SOUND_DIR = BASE_DIR / "uploads" / "sounds"
 SOUND_DIR.mkdir(parents=True, exist_ok=True)
+WALLPAPER_DIR = BASE_DIR / "uploads" / "wallpapers"
+WALLPAPER_DIR.mkdir(parents=True, exist_ok=True)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 
@@ -133,6 +135,30 @@ def init_db():
     """)
 
     con.execute("""
+        CREATE TABLE IF NOT EXISTS wallpapers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'Divers',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    # Migration douce : conserve les anciens wallpapers déjà enregistrés.
+    wallpaper_columns = {row[1] for row in con.execute("PRAGMA table_info(wallpapers)").fetchall()}
+    if "category" not in wallpaper_columns:
+        con.execute("ALTER TABLE wallpapers ADD COLUMN category TEXT NOT NULL DEFAULT 'Divers'")
+
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS announcements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    con.execute("""
         CREATE TABLE IF NOT EXISTS connections (
             session_id TEXT PRIMARY KEY,
             username TEXT NOT NULL,
@@ -141,21 +167,15 @@ def init_db():
     """)
 
     con.execute("""
-        CREATE TABLE IF NOT EXISTS announcements (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            message TEXT NOT NULL,
-            color TEXT NOT NULL DEFAULT '#2866b2',
-            expires_at REAL NOT NULL,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    con.execute("""
         INSERT OR IGNORE INTO settings(name,value)
         VALUES ('maintenance','0')
     """)
+    con.execute("""
+        INSERT OR IGNORE INTO settings(name,value)
+        VALUES ('theme_color','#68baff')
+    """)
 
-    admin_name = os.environ.get("NEXUS_ADMIN_USERNAME", "flo").strip()
+    admin_name = os.environ.get("NEXUS_ADMIN_USER", "flo").strip()
     admin_password = os.environ.get("NEXUS_ADMIN_PASSWORD", "")
 
     if admin_name and admin_password:
@@ -458,15 +478,32 @@ body{background:radial-gradient(ellipse at 75% 4%,#17123b 0%,#090b22 48%,#030617
 @media(max-width:850px){.panel-hero{grid-template-columns:1fr}.panel-gauge-wrap{min-height:210px}}
 @media(max-width:480px){.panel-metrics{grid-template-columns:1fr 1fr}.panel-frame{padding:14px}.page-lift{right:9px;bottom:10px}}
 
-/* Annonces globales et pied de page */
-.global-announcement{margin:12px 24px 0;padding:13px 17px;border-radius:9px;border:1px solid #ffffff44;color:#fff;font-weight:bold;box-shadow:0 5px 22px #0005;overflow-wrap:anywhere}
-.nexus-footer{margin-top:auto;background:linear-gradient(135deg,#080f20,#15102c);border-top:1px solid #5542a0;padding:30px clamp(18px,4vw,48px) 18px;color:#b9c6df}
-.footer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:24px;max-width:1250px;margin:auto}
-.footer-col h3{font-size:14px;color:#8fdcff;margin:0 0 12px;letter-spacing:1px}
-.footer-col a{display:block;color:#aab8d2;text-decoration:none;font-size:13px;margin:9px 0}
-.footer-col a:hover{color:#fff;text-decoration:underline}
-.footer-bottom{max-width:1250px;margin:24px auto 0;padding-top:15px;border-top:1px solid #34416b;text-align:center;color:#7185a7;font-size:12px}
-@media(max-width:600px){.global-announcement{margin:10px 12px 0}.nexus-footer{padding:24px 18px 16px}}
+/* LOGO NEXUS + DECORATIONS DE NOEL */
+.logo{display:flex;align-items:center;justify-content:center;gap:9px;letter-spacing:4px}
+.logo-mark{width:34px;height:34px;display:grid;place-items:center;border:1px solid #6b8cff;border-radius:10px;background:linear-gradient(145deg,#153f70,#38205f);color:#eafaff;font-size:23px;box-shadow:0 0 16px #36cfff66, inset 0 0 12px #a66bff44}
+.logo-word{font-weight:900;color:#b9e8ff;text-shadow:0 0 13px #49baff99}
+.holiday-garland{position:fixed;left:0;right:0;top:0;height:12px;z-index:9000;pointer-events:none;background:repeating-linear-gradient(105deg,transparent 0 28px,#1d8b55 29px 32px,transparent 33px 56px);opacity:.85}
+.holiday-garland:after{content:"";position:absolute;left:0;right:0;top:7px;height:7px;background:radial-gradient(circle at 8px 3px,#ff5252 0 3px,transparent 4px),radial-gradient(circle at 38px 3px,#ffe66d 0 3px,transparent 4px),radial-gradient(circle at 68px 3px,#55eaff 0 3px,transparent 4px),radial-gradient(circle at 98px 3px,#c58aff 0 3px,transparent 4px);background-size:120px 8px;filter:drop-shadow(0 0 5px #fff)}
+.snow-layer{position:fixed;inset:0;z-index:8000;pointer-events:none;overflow:hidden}
+.snow-layer i{position:absolute;top:-20px;color:#eaf8ff;text-shadow:0 0 8px #8bdfff;font-style:normal;animation:snowFall linear infinite;opacity:.8}
+.snow-layer i:nth-child(1){left:5%;animation-duration:12s}.snow-layer i:nth-child(2){left:16%;animation-duration:17s;animation-delay:2s}.snow-layer i:nth-child(3){left:29%;animation-duration:14s;animation-delay:5s}.snow-layer i:nth-child(4){left:43%;animation-duration:19s;animation-delay:1s}.snow-layer i:nth-child(5){left:57%;animation-duration:13s;animation-delay:4s}.snow-layer i:nth-child(6){left:71%;animation-duration:18s;animation-delay:3s}.snow-layer i:nth-child(7){left:84%;animation-duration:15s;animation-delay:6s}.snow-layer i:nth-child(8){left:95%;animation-duration:20s;animation-delay:2s}
+@keyframes snowFall{0%{transform:translateY(-5vh) translateX(0) rotate(0);opacity:0}10%{opacity:.85}100%{transform:translateY(110vh) translateX(45px) rotate(360deg);opacity:.1}}
+.holiday-tree{font-size:25px;filter:drop-shadow(0 0 8px #55ffb0);margin-right:8px}
+body{--nx-user-accent:#68baff}
+.header-title,h1,.logo-word{color:var(--nx-user-accent)}
+.global-announcements{padding:12px 24px 0}
+.global-announcement{border:1px solid #8a69e8;background:linear-gradient(110deg,#171b43,#24183d);border-radius:10px;padding:12px 15px;margin:8px 0;box-shadow:0 0 16px #7656d933}
+.announcement-title{font-weight:bold;color:#d9c8ff;margin-bottom:5px}
+.wallpaper-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:15px}
+.wallpaper-card{overflow:hidden;border:1px solid #4659a1;border-radius:12px;background:#0b1728;padding:10px}
+.wallpaper-card img{display:block;width:100%;height:190px;object-fit:cover;border-radius:8px}
+.wallpaper-card h3{color:#c8b7ff;margin:10px 2px}
+.wallpaper-filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.wallpaper-filters input,.wallpaper-filters select{flex:1;min-width:180px}
+.wallpaper-categories{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.announcement-form textarea{min-height:90px}
+.logo-mark{position:relative}
+@media(max-width:600px){.global-announcements{padding:10px 12px 0}}
 
 """
 
@@ -477,14 +514,16 @@ PAGE = """
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<title>NEXUS 3.0</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('favicon') }}">
+<title>NEXUS 26.1</title>
 <style>""" + STYLE + """</style>
 </head>
-<body class="{{ 'admin-mode' if admin else '' }}">
+<body class="{{ 'admin-mode' if admin else '' }}" style="--nx-user-accent:{{ theme_color }}">
+<div class="holiday-garland"></div><div class="snow-layer" aria-hidden="true"><i>❄</i><i>❅</i><i>❄</i><i>❅</i><i>❄</i><i>❅</i><i>❄</i><i>❅</i></div>
 <div class="app-shell">
  <aside class="sidebar">
-  <div class="logo">✦ NEXUS</div>
-  <div class="small sidebar-tag">CONTROL CENTER // 3.0</div>
+  <div class="logo"><span class="logo-mark">✦</span><span class="logo-word">NEXUS</span></div>
+  <div class="small sidebar-tag">CONTROL CENTER // 26.1</div>
   <div class="sidebar-user">Connecté : <b>{{ user }}</b><br><span>{{ role }}</span></div>
   <nav class="side-nav">
    <a href="/">⌂ &nbsp; Dashboard</a>
@@ -497,6 +536,7 @@ PAGE = """
    <a href="/bookmarks">★ &nbsp; Bookmarks</a>
    <a href="/code">⌨ &nbsp; NEXUS CODE</a>
    <a href="/soundboard">♫ &nbsp; Soundboard</a>
+   <a href="/wallpapers">▧ &nbsp; Wallpapers</a>
    {% if admin %}<a href="/admin">⬡ &nbsp; Administration</a>{% endif %}
    <a href="/settings">☷ &nbsp; Paramètres</a>
    <a href="/logout">↪ &nbsp; Déconnexion</a>
@@ -504,18 +544,16 @@ PAGE = """
   <div class="sidebar-status"><span class="pulse-dot"></span> SYSTEM ONLINE</div>
  </aside>
  <section class="workspace">
-  <header><div><div class="small">NEXUS NETWORK // SECURE SESSION</div><div class="header-title">CYBER CONTROL SYSTEM</div></div><div class="header-version">VERSION 3.0</div></header>
-  {% for announcement in announcements %}<div class="global-announcement" style="background:{{ announcement.color }}">{{ announcement.message }}</div>{% endfor %}
+  <header><div><div class="small">NEXUS NETWORK // SECURE SESSION</div><div class="header-title">CYBER CONTROL SYSTEM</div></div><div class="header-version"><span class="holiday-tree">🎄</span> VERSION 26.1</div></header>
+  {% if announcements %}
+  <div class="global-announcements">
+   {% for announcement in announcements %}
+   <div class="global-announcement"><div class="announcement-title">📢 {{ announcement.title }}</div><div>{{ announcement.message }}</div><div class="small">Publié le {{ announcement.created_at }}</div></div>
+   {% endfor %}
+  </div>
+  {% endif %}
   <main>{{ content|safe }}</main>
-  <footer class="nexus-footer">
-   <div class="footer-grid">
-    <div class="footer-col"><h3>✦ NEXUS</h3><div class="small">L'univers numérique NEXUS 3.0</div><p class="small">CYBER CONTROL SYSTEM</p></div>
-    <div class="footer-col"><h3>À PROPOS</h3><a href="/">Accueil</a><a href="/panel">Découvrir NEXUS</a><a href="/settings">Paramètres</a></div>
-    <div class="footer-col"><h3>FONCTIONNALITÉS</h3><a href="/code">NEXUS CODE</a><a href="/tools">Outils</a><a href="/network">NEXUS NETWORK</a><a href="/soundboard">Soundboard</a></div>
-    <div class="footer-col"><h3>AIDE & COMPTE</h3><a href="/admin">Administration</a><a href="/logout">Déconnexion</a><a href="/maintenance">État du service</a></div>
-   </div>
-   <div class="footer-bottom">© 2026 NEXUS 3.0 · CYBER CONTROL SYSTEM</div>
-  </footer>
+  <footer>NEXUS 26.1 · CYBER CONTROL SYSTEM</footer>
  </section>
 </div>
 <div class="page-lift" aria-label="Navigation dans la page"><button type="button" title="Remonter en haut" onclick="window.scrollTo({top:0,behavior:'smooth'})">⌃</button><button type="button" title="Descendre en bas" onclick="window.scrollTo({top:document.documentElement.scrollHeight,behavior:'smooth'})">⌄</button></div>
@@ -554,7 +592,7 @@ border:1px solid #087c91;padding:28px;border-radius:14px}
 </head>
 <body>
 <div class="box">
- <div class="logo">✦ NEXUS</div>
+ <div class="logo"><span class="logo-mark">✦</span><span class="logo-word">NEXUS</span></div>
  <h2>{{ title }}</h2>
  {% if error %}<div class="notice">{{ error }}</div>{% endif %}
  <form method="post">
@@ -573,14 +611,14 @@ border:1px solid #087c91;padding:28px;border-radius:14px}
 def page(template, **kwargs):
     body = render_template_string(template, **kwargs)
     con = connect()
-    announcements = con.execute(
-        "SELECT id,message,color,expires_at FROM announcements WHERE expires_at>? ORDER BY id DESC",
-        (time.time(),)
-    ).fetchall()
+    row = con.execute("SELECT value FROM settings WHERE name='theme_color'").fetchone()
+    announcements = con.execute("SELECT id,title,message,created_at FROM announcements ORDER BY id DESC LIMIT 5").fetchall()
     con.close()
+    theme_color = row["value"] if row else "#68baff"
     return render_template_string(
         PAGE,
         content=body,
+        theme_color=theme_color,
         announcements=announcements,
         user=session.get("user", ""),
         role=(
@@ -590,6 +628,20 @@ def page(template, **kwargs):
         ),
         admin=session.get("role") == "admin"
     )
+
+
+# ============================================================
+# FAVICON NEXUS (logo de l'onglet navigateur)
+# ============================================================
+
+@app.route("/favicon.svg")
+def favicon():
+    svg = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>
+    <defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop stop-color='#25dfff'/><stop offset='1' stop-color='#9a5cff'/></linearGradient><filter id='glow'><feGaussianBlur stdDeviation='2.2' result='b'/><feMerge><feMergeNode in='b'/><feMergeNode in='SourceGraphic'/></feMerge></filter></defs>
+    <rect x='3' y='3' width='58' height='58' rx='15' fill='#09152b' stroke='url(#g)' stroke-width='3'/>
+    <path d='M17 47V17h7l16 19V17h7v30h-7L24 28v19z' fill='url(#g)' filter='url(#glow)'/>
+    </svg>"""
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control":"public, max-age=3600"})
 
 
 # ============================================================
@@ -706,7 +758,7 @@ def maintenance_page():
     .card{max-width:600px;text-align:center;padding:40px}
     </style>
     <div class="card">
-      <div class="logo">✦ NEXUS</div>
+      <div class="logo"><span class="logo-mark">✦</span><span class="logo-word">NEXUS</span></div>
       <h1>Maintenance en cours</h1>
       <p>NEXUS est temporairement en maintenance.</p>
       <p class="small">Merci de revenir un peu plus tard.</p>
@@ -1411,6 +1463,107 @@ def code_library():
 
 
 # ============================================================
+# WALLPAPERS NEXUS
+# ============================================================
+
+ALLOWED_WALLPAPER_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
+WALLPAPER_CATEGORIES = ["Anime", "Marvel", "CS2", "GTA", "Minecraft", "Espace", "Futuriste", "Divers"]
+
+@app.route("/uploads/wallpapers/<path:filename>")
+@login_required
+def wallpaper_file(filename):
+    return send_from_directory(WALLPAPER_DIR, filename, as_attachment=False)
+
+@app.route("/wallpapers", methods=["GET", "POST"])
+@login_required
+def wallpapers():
+    notice = ""
+    con = connect()
+    is_admin = session.get("role") == "admin"
+    selected_category = request.args.get("category", "").strip()
+    search_text = request.args.get("q", "").strip()[:80]
+    if selected_category not in WALLPAPER_CATEGORIES:
+        selected_category = ""
+
+    if request.method == "POST":
+        if not is_admin:
+            abort(403)
+        action = request.form.get("action", "add")
+        if action == "add":
+            title = request.form.get("title", "").strip()[:80]
+            category = request.form.get("category", "Divers").strip()
+            if category not in WALLPAPER_CATEGORIES:
+                category = "Divers"
+            upload = request.files.get("wallpaper")
+            if not title or not upload or not upload.filename:
+                notice = "Indique un titre et choisis une image."
+            else:
+                original = secure_filename(upload.filename)
+                ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+                if ext not in ALLOWED_WALLPAPER_EXTENSIONS:
+                    notice = "Format refusé. Utilise PNG, JPG, WEBP ou GIF."
+                else:
+                    stored = secrets.token_hex(16) + "." + ext
+                    upload.save(WALLPAPER_DIR / stored)
+                    con.execute("INSERT INTO wallpapers(title,filename,category) VALUES (?,?,?)", (title, stored, category))
+                    con.commit()
+                    notice = "Wallpaper ajouté avec succès !"
+        elif action == "delete":
+            wallpaper_id = request.form.get("wallpaper_id", type=int)
+            item = con.execute("SELECT filename FROM wallpapers WHERE id=?", (wallpaper_id,)).fetchone()
+            if item:
+                try:
+                    (WALLPAPER_DIR / item["filename"]).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                con.execute("DELETE FROM wallpapers WHERE id=?", (wallpaper_id,))
+                con.commit()
+                notice = "Wallpaper supprimé."
+
+    where = []
+    params = []
+    if selected_category:
+        where.append("category=?")
+        params.append(selected_category)
+    if search_text:
+        where.append("title LIKE ?")
+        params.append(f"%{search_text}%")
+    sql = "SELECT id,title,filename,category,created_at FROM wallpapers"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC"
+    items = con.execute(sql, params).fetchall()
+    con.close()
+    return page("""
+    <h1>▧ NEXUS WALLPAPERS</h1>
+    <p class="small">Galerie de fonds d'écran partagée avec les membres de NEXUS.</p>
+    {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
+    {% if admin %}<div class="card"><h2>＋ Ajouter un wallpaper</h2>
+      <form method="post" enctype="multipart/form-data">
+       <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add">
+       <label>Nom du fond d'écran</label><input name="title" maxlength="80" required placeholder="Ex : NEXUS Galaxy">
+       <label>Catégorie</label><select name="category" required>{% for category in categories %}<option value="{{ category }}">{{ category }}</option>{% endfor %}</select>
+       <label>Image</label><input type="file" name="wallpaper" accept="image/png,image/jpeg,image/webp,image/gif" required>
+       <p class="small">PNG, JPG, WEBP ou GIF · taille maximale 20 Mo.</p><button>⬆ Publier le wallpaper</button>
+      </form></div>{% endif %}
+    <div class="card"><h2>Rechercher et filtrer</h2>
+      <form method="get" class="wallpaper-filters">
+       <input name="q" value="{{ search_text }}" placeholder="Rechercher un wallpaper...">
+       <select name="category"><option value="">Toutes les catégories</option>{% for category in categories %}<option value="{{ category }}" {% if selected_category == category %}selected{% endif %}>{{ category }}</option>{% endfor %}</select>
+       <button type="submit">Filtrer</button><a class="btn" href="/wallpapers">Réinitialiser</a>
+      </form>
+      <div class="wallpaper-categories">{% for category in categories %}<a class="btn" href="{{ url_for('wallpapers', category=category) }}">{{ category }}</a>{% endfor %}</div>
+    </div>
+    <div class="wallpaper-grid">{% for item in items %}
+      <div class="wallpaper-card"><a href="{{ url_for('wallpaper_file', filename=item.filename) }}" target="_blank"><img src="{{ url_for('wallpaper_file', filename=item.filename) }}" alt="{{ item.title }}" loading="lazy"></a>
+      <h3>{{ item.title }}</h3><p class="small">{{ item.category }} · {{ item.created_at }}</p>
+      <a class="btn" href="{{ url_for('wallpaper_file', filename=item.filename) }}" download>Télécharger</a>
+      {% if admin %}<form method="post" onsubmit="return confirm('Supprimer ce wallpaper ?')"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="wallpaper_id" value="{{ item.id }}"><button>Supprimer</button></form>{% endif %}</div>
+    {% else %}<div class="card"><p>Aucun wallpaper trouvé dans cette sélection.</p></div>{% endfor %}</div>
+    """, items=items, admin=is_admin, notice=notice, categories=WALLPAPER_CATEGORIES, selected_category=selected_category, search_text=search_text)
+
+
+# ============================================================
 # NEXUS SOUNDBOARD
 # ============================================================
 
@@ -1571,6 +1724,33 @@ def admin():
             )
             con.commit()
 
+        elif action == "add_announcement":
+            title = request.form.get("announcement_title", "").strip()[:100]
+            message = request.form.get("announcement_message", "").strip()[:3000]
+            if title and message:
+                con.execute("INSERT INTO announcements(title,message) VALUES (?,?)", (title, message))
+                con.commit()
+                notice = "Annonce générale publiée pour tous les membres."
+            else:
+                notice = "Le titre et le message de l'annonce sont obligatoires."
+
+        elif action == "edit_announcement":
+            announcement_id = request.form.get("announcement_id", type=int)
+            title = request.form.get("announcement_title", "").strip()[:100]
+            message = request.form.get("announcement_message", "").strip()[:3000]
+            if title and message:
+                cur = con.execute("UPDATE announcements SET title=?,message=?,updated_at=CURRENT_TIMESTAMP WHERE id=?", (title, message, announcement_id))
+                con.commit()
+                notice = "Annonce mise à jour." if cur.rowcount else "Annonce introuvable."
+            else:
+                notice = "Le titre et le message sont obligatoires."
+
+        elif action == "delete_announcement":
+            announcement_id = request.form.get("announcement_id", type=int)
+            cur = con.execute("DELETE FROM announcements WHERE id=?", (announcement_id,))
+            con.commit()
+            notice = "Annonce supprimée." if cur.rowcount else "Annonce introuvable."
+
         elif action == "delete_user":
             user_id = request.form.get("user_id", type=int)
             target = con.execute(
@@ -1591,32 +1771,6 @@ def admin():
             else:
                 notice = "Suppression impossible pour ce compte."
 
-        elif action == "add_announcement":
-            message = request.form.get("message", "").strip()
-            color = request.form.get("color", "#2866b2").strip()
-            duration = request.form.get("duration", type=int)
-            allowed_colors = {"#2866b2", "#16734a", "#a32945", "#7040a8", "#b36b16", "#202b42"}
-            if not message or len(message) > 240:
-                notice = "Le message doit contenir entre 1 et 240 caractères."
-            elif not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
-                notice = "Couleur invalide."
-            elif duration not in (1, 6, 24, 72, 168, 0):
-                notice = "Durée invalide."
-            else:
-                expires_at = time.time() + (duration * 3600 if duration else 3650 * 24 * 3600)
-                con.execute(
-                    "INSERT INTO announcements(message,color,expires_at) VALUES (?,?,?)",
-                    (message, color, expires_at)
-                )
-                con.commit()
-                notice = "Annonce publiée sur toutes les pages."
-
-        elif action == "delete_announcement":
-            announcement_id = request.form.get("announcement_id", type=int)
-            con.execute("DELETE FROM announcements WHERE id=?", (announcement_id,))
-            con.commit()
-            notice = "Annonce supprimée."
-
     users = con.execute(
         "SELECT id,username,role FROM users ORDER BY id"
     ).fetchall()
@@ -1624,10 +1778,7 @@ def admin():
     maintenance = con.execute(
         "SELECT value FROM settings WHERE name='maintenance'"
     ).fetchone()["value"]
-    announcements = con.execute(
-        "SELECT id,message,color,expires_at FROM announcements WHERE expires_at>? ORDER BY id DESC",
-        (time.time(),)
-    ).fetchall()
+    announcements = con.execute("SELECT id,title,message,created_at FROM announcements ORDER BY id DESC").fetchall()
 
     con.close()
 
@@ -1651,33 +1802,20 @@ def admin():
     </div>
 
     <div class="card">
-      <h2>📢 NEXUS ANNOUNCEMENTS</h2>
-      <p>Publie un bandeau visible sur toutes les pages du site.</p>
-      <form method="post">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="add_announcement">
-        <label>Message (emojis acceptés)</label>
-        <input name="message" maxlength="240" placeholder="🚀 Bienvenue sur NEXUS 3.0 !" required>
-        <div class="grid">
-          <div><label>Couleur du bandeau</label><input type="color" name="color" value="#2866b2" style="height:48px;padding:4px"></div>
-          <div><label>Durée d'affichage</label><select name="duration"><option value="1">1 heure</option><option value="6">6 heures</option><option value="24" selected>24 heures</option><option value="72">3 jours</option><option value="168">7 jours</option><option value="0">Très longue durée</option></select></div>
-        </div>
-        <button type="submit">📣 Publier sur tout le site</button>
+      <h2>📢 Annonces générales</h2>
+      <p class="small">Les annonces publiées ici s'affichent en haut des pages pour tous les membres connectés.</p>
+      <form method="post" class="announcement-form">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add_announcement">
+        <label>Titre de l'annonce</label><input name="announcement_title" maxlength="100" required placeholder="Ex : Mise à jour NEXUS">
+        <label>Message</label><textarea name="announcement_message" maxlength="3000" required placeholder="Écris ton annonce générale ici..."></textarea>
+        <button>📢 Publier l'annonce</button>
       </form>
-      <h3>Annonces actives</h3>
-      {% if announcements %}
-        {% for a in announcements %}
-        <div class="card" style="border-left:5px solid {{ a.color }}">
-          <div style="background:{{ a.color }};padding:10px;border-radius:6px;color:white">{{ a.message }}</div>
-          <form method="post" style="margin-top:8px">
-            <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-            <input type="hidden" name="action" value="delete_announcement">
-            <input type="hidden" name="announcement_id" value="{{ a.id }}">
-            <button type="submit">Supprimer cette annonce</button>
-          </form>
-        </div>
-        {% endfor %}
-      {% else %}<p class="small">Aucune annonce active pour le moment.</p>{% endif %}
+      {% for a in announcements %}
+      <div class="card"><h3>{{ a.title }}</h3><p>{{ a.message }}</p><p class="small">{{ a.created_at }}</p>
+       <form method="post" class="announcement-form"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="edit_announcement"><input type="hidden" name="announcement_id" value="{{ a.id }}"><input name="announcement_title" maxlength="100" value="{{ a.title }}" required><textarea name="announcement_message" maxlength="3000" required>{{ a.message }}</textarea><button>Enregistrer les modifications</button></form>
+       <form method="post" onsubmit="return confirm('Supprimer cette annonce ?')"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete_announcement"><input type="hidden" name="announcement_id" value="{{ a.id }}"><button>Supprimer l'annonce</button></form>
+      </div>
+      {% else %}<p class="small">Aucune annonce publiée.</p>{% endfor %}
     </div>
 
     <div class="card">
@@ -1701,6 +1839,7 @@ def admin():
       <p>Seul l'administrateur peut publier.</p>
       <a class="btn" href="/bookmarks">Gérer les bookmarks</a>
       <a class="btn" href="/code">Gérer les codes</a>
+      <a class="btn" href="/wallpapers">Gérer les wallpapers</a>
     </div>
     """,
     users=users,
@@ -1713,28 +1852,84 @@ def admin():
 # PARAMÈTRES
 # ============================================================
 
-@app.route("/settings")
+@app.route("/settings", methods=["GET", "POST"])
 @login_required
 def settings_page():
-    return page("""
-    <h1>Paramètres</h1>
-    <div class="card">
-      <h2>Couleur de l'interface</h2>
-      <button onclick="setColor('#00eaff')">Cyan</button>
-      <button onclick="setColor('#b45cff')">Violet</button>
-      <button onclick="setColor('#42ff9e')">Vert</button>
-      <button onclick="setColor('#ff9d42')">Orange</button>
-      <p class="small">Personnalisation visuelle de cette page.</p>
-    </div>
+    notice = request.args.get("notice", "")
+    con = connect()
+    color_row = con.execute("SELECT value FROM settings WHERE name='theme_color'").fetchone()
+    current_color = color_row["value"] if color_row else "#68baff"
 
-    <script>
-    function setColor(color){
-      document.querySelectorAll("h1,h2,.logo,.number").forEach(
-        element=>element.style.color=color
-      );
-    }
-    </script>
-    """)
+    if request.method == "POST":
+        action = request.form.get("action", "")
+        if action == "theme":
+            allowed_colors = {"#68baff", "#b18aff", "#57ffc2", "#ffb15c", "#ff6b9d", "#00eaff"}
+            color = request.form.get("theme_color", "")
+            if color not in allowed_colors:
+                notice = "Couleur non autorisée."
+            else:
+                con.execute("INSERT INTO settings(name,value) VALUES('theme_color',?) ON CONFLICT(name) DO UPDATE SET value=excluded.value", (color,))
+                con.commit()
+                current_color = color
+                notice = "La couleur du site a bien été enregistrée."
+        elif action == "password":
+            current_password = request.form.get("current_password", "")
+            new_password = request.form.get("new_password", "")
+            confirm_password = request.form.get("confirm_password", "")
+            user = con.execute("SELECT password FROM users WHERE username=?", (session.get("user"),)).fetchone()
+            if not user or not check_password_hash(user["password"], current_password):
+                notice = "Le mot de passe actuel est incorrect."
+            elif len(new_password) < 10:
+                notice = "Le nouveau mot de passe doit contenir au moins 10 caractères."
+            elif new_password != confirm_password:
+                notice = "Les deux nouveaux mots de passe ne correspondent pas."
+            else:
+                con.execute("UPDATE users SET password=? WHERE username=?", (generate_password_hash(new_password), session.get("user")))
+                con.commit()
+                notice = "Mot de passe modifié avec succès."
+
+    con.close()
+    return page("""
+    <h1>Paramètres NEXUS</h1>
+    {% if notice %}<div class="notice" role="status">{{ notice }}</div>{% endif %}
+    <div class="card">
+      <h2>Apparence du site</h2>
+      <p class="small">Choisis une couleur : elle sera conservée après ta déconnexion et sur les autres pages.</p>
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="theme">
+        <label for="theme_color">Couleur principale</label>
+        <select id="theme_color" name="theme_color">
+          <option value="#68baff" {% if current_color == '#68baff' %}selected{% endif %}>Bleu cyber</option>
+          <option value="#b18aff" {% if current_color == '#b18aff' %}selected{% endif %}>Violet</option>
+          <option value="#57ffc2" {% if current_color == '#57ffc2' %}selected{% endif %}>Vert</option>
+          <option value="#ffb15c" {% if current_color == '#ffb15c' %}selected{% endif %}>Orange</option>
+          <option value="#ff6b9d" {% if current_color == '#ff6b9d' %}selected{% endif %}>Rose</option>
+          <option value="#00eaff" {% if current_color == '#00eaff' %}selected{% endif %}>Cyan</option>
+        </select>
+        <button type="submit">Enregistrer la couleur</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Sécurité du compte</h2>
+      <p class="small">Modification du mot de passe du compte actuellement connecté : <b>{{ session_user }}</b>.</p>
+      <form method="post" autocomplete="off">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="password">
+        <label for="current_password">Mot de passe actuel</label>
+        <input id="current_password" name="current_password" type="password" required autocomplete="current-password">
+        <label for="new_password">Nouveau mot de passe (10 caractères minimum)</label>
+        <input id="new_password" name="new_password" type="password" minlength="10" required autocomplete="new-password">
+        <label for="confirm_password">Confirmer le nouveau mot de passe</label>
+        <input id="confirm_password" name="confirm_password" type="password" minlength="10" required autocomplete="new-password">
+        <button type="submit">Changer le mot de passe</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Décorations</h2>
+      <p>Les guirlandes, les lumières et la neige de Noël restent activées sur le site. 🎄</p>
+    </div>
+    """, notice=notice, current_color=current_color, session_user=session.get("user", ""))
 
 
 # ============================================================
